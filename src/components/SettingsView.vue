@@ -42,7 +42,7 @@ const autoRestartUpdate = ref(false)
 const SIDEBAR_KEYS = ['home', 'version', 'download', 'terracotta', 'music', 'ai', 'pluginCenter', 'settings'] as const
 const sidebarVisible = ref<Record<string, boolean>>({})
 const javaArgs = ref('')
-const selectedTheme = ref('#B7DBF0')
+const selectedTheme = ref('#C9DCE7')
 const selectedHeaderColor = ref('#9FCBE7')
 const headerFollowTheme = ref(true)
 
@@ -177,7 +177,7 @@ let devClickTimer: ReturnType<typeof setTimeout> | null = null
 
 // 浅色系 + 水晶蓝：避免大面积深色，让整体观感更轻
 const themes = [
-  '#B7DBF0', // 水晶蓝
+  '#C9DCE7', // 雾蓝
   '#C9E8DD', // 薄荷
   '#D8D5F0', // 淡紫
   '#F3D9C6', // 蜜桃
@@ -211,8 +211,10 @@ async function loadConfig() {
     const tc = (config.theme_color as string) || ''
     if (tc && !tc.startsWith('#')) {
       customBackground.value = tc
-    } else if (tc && tc !== '#ffffff' && tc !== '#EEF7FD' && tc !== '#D6EDFA') {
+    } else if (tc && tc !== '#ffffff' && tc !== '#EEF7FD' && tc !== '#D6EDFA' && tc !== '#B7DBF0') {
       selectedTheme.value = tc
+    } else if (tc) {
+      selectedTheme.value = '#C9DCE7'
     }
     const hc = (config.header_color as string) || ''
     headerFollowTheme.value = !hc
@@ -401,7 +403,7 @@ const onBodyColorPicked = (color: string) => {
 }
 
 const resetThemeColor = async () => {
-  await applyThemeColor('#B7DBF0')
+  await applyThemeColor('#C9DCE7')
 }
 
 const onHeaderColorPicked = (color: string) => {
@@ -691,7 +693,7 @@ function handleVersionClick(e: MouseEvent) {
           <div class="custom-color-title">{{ t('settings.themeBackground') }}</div>
           <div class="color-custom-row">
             <ColorPicker
-              :model-value="customBackground ? '#B7DBF0' : selectedTheme"
+              :model-value="customBackground ? '#C9DCE7' : selectedTheme"
               :aria-label="t('settings.themeBackground')"
               @update:model-value="onBodyColorPicked"
             />

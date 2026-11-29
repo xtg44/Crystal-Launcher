@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>Crystal Launcher — Minecraft, without the setup.</title>
+  <meta name="description" content="Crystal Launcher（水晶启动器）是一个轻量、开源（MIT）的 Minecraft 启动器：支持 Windows、macOS、Linux，一键安装 Forge / NeoForge / Fabric / Quilt 与整合包，Java 自动匹配，内置音乐库、AI 助手与多人联机，开箱即玩。">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="author" content="小甜瓜">
+  <meta name="theme-color" content="#f5f8fb">
+  <link rel="canonical" href="https://crystallauncher.cn/">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Crystal Launcher">
+  <meta property="og:title" content="Crystal Launcher — Minecraft, without the setup." id="ogTitle">
+  <meta property="og:description" content="轻量、开源的 Minecraft 启动器：支持 Windows / macOS / Linux，一键装 Forge、NeoForge、Fabric、Quilt 与整合包，开箱即玩。" id="ogDescription">
+  <meta property="og:url" content="https://crystallauncher.cn/">
+  <meta property="og:image" content="https://crystallauncher.cn/og-cover.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Crystal Launcher — Minecraft, without the setup.">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="zh_TW">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="ja_JP">
+  <meta property="og:locale:alternate" content="ko_KR">
+  <meta property="og:locale:alternate" content="fr_FR">
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Crystal Launcher — 轻量跨平台 Minecraft 启动器">
+  <meta name="twitter:description" content="轻量、开源的 Minecraft 启动器：Windows / macOS / Linux，开箱即玩。">
+  <meta name="twitter:image" content="https://crystallauncher.cn/og-cover.png">
+
+  <link rel="icon" type="image/png" href="/src/icon.png?v=2">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+
+  <link rel="alternate" hreflang="zh-CN" href="https://crystallauncher.cn/?lang=zh-CN">
+  <link rel="alternate" hreflang="zh-TW" href="https://crystallauncher.cn/?lang=zh-TW">
+  <link rel="alternate" hreflang="en" href="https://crystallauncher.cn/?lang=en">
+  <link rel="alternate" hreflang="ja" href="https://crystallauncher.cn/?lang=ja">
+  <link rel="alternate" hreflang="ko" href="https://crystallauncher.cn/?lang=ko">
+  <link rel="alternate" hreflang="fr" href="https://crystallauncher.cn/?lang=fr">
+  <link rel="alternate" hreflang="x-default" href="https://crystallauncher.cn/">
+
+  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="preload" as="image" href="/src/Home-cn.png?v=3" fetchpriority="high">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://crystallauncher.cn/#app",
+        "name": "Crystal Launcher",
+        "alternateName": ["水晶启动器", "Crystal启动器", "Lumia Launcher"],
+        "applicationCategory": "GameApplication",
+        "applicationSubCategory": "Minecraft Launcher",
+        "operatingSystem": "Windows 10+, macOS 10.15+, Linux x64",
+        "softwareVersion": "1.2.3",
+        "inLanguage": ["zh-CN", "zh-TW", "en", "ja", "ko", "fr"],
+        "description": "轻量、开源的跨平台 Minecraft 启动器：一键安装 Forge / NeoForge / Fabric / Quilt 与整合包，Java 自动匹配，内置音乐库、AI 助手与多人联机。",
+        "url": "https://crystallauncher.cn/",
+        "downloadUrl": "https://crystallauncher.cn/download/Crystal-Launcher-1.2.3-Windows.exe",
+        "installUrl": "https://crystallauncher.cn/#download",
+        "screenshot": "https://crystallauncher.cn/src/Home-cn.png?v=3",
+        "image": "https://crystallauncher.cn/og-cover.png",
+        "isAccessibleForFree": true,
+        "license": "https://opensource.org/licenses/MIT",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "CNY",
+          "availability": "https://schema.org/InStock"
+        },
+        "sameAs": ["https://github.com/xtg44/Crystal-Launcher"]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://crystallauncher.cn/#website",
+        "url": "https://crystallauncher.cn/",
+        "name": "Crystal Launcher",
+        "inLanguage": "zh-CN",
+        "publisher": { "@id": "https://crystallauncher.cn/#org" }
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://crystallauncher.cn/#org",
+        "name": "Crystal Launcher",
+        "url": "https://crystallauncher.cn/",
+        "logo": "https://crystallauncher.cn/src/icon.png",
+        "sameAs": ["https://github.com/xtg44/Crystal-Launcher"]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://crystallauncher.cn/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Crystal Launcher 的音乐存在哪里？",
+            "acceptedAnswer": { "@type": "Answer", "text": "导入时会复制进应用音乐库，删除原始文件不影响播放。" }
+          },
+          {
+            "@type": "Question",
+            "name": "为什么导入的视频只能听声音？",
+            "acceptedAnswer": { "@type": "Answer", "text": "只提取音轨，不复制画面。1GB 视频通常只占约 100MB。" }
+          },
+          {
+            "@type": "Question",
+            "name": "Crystal Launcher 支持哪些操作系统？",
+            "acceptedAnswer": { "@type": "Answer", "text": "支持 Windows 10 及以上版本、macOS 10.15 及以上版本，以及 Linux x64（.deb）。" }
+          },
+          {
+            "@type": "Question",
+            "name": "整合包怎么安装？",
+            "acceptedAnswer": { "@type": "Answer", "text": "把 .mrpack 拖进窗口即可，版本、加载器与 Java 会自动管理。" }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body data-page="home">
+
+  <!-- NAV -->
+  <nav class="nav" id="nav">
+    <div class="nav-inner">
+      <a href="#top" class="nav-logo" aria-label="Crystal Launcher 首页">
+        <img src="/src/icon.png?v=2" alt="Crystal Launcher 图标" class="nav-logo-img" width="26" height="26">
+        <span>Crystal</span>
+      </a>
+      <div class="nav-right">
+        <a href="#features" class="nav-link" data-i18n="nav.features">功能</a>
+        <a href="feedback.html" class="nav-link" data-i18n="nav.feedback">反馈</a>
+        <span class="nav-user" id="navUser" hidden></span>
+        <a href="#" class="nav-link nav-login" id="navLogin" data-i18n="nav.login">登录</a>
+        <a href="#" class="nav-link" id="navLogout" data-i18n="nav.logout" hidden>退出</a>
+        <select class="lang-select" id="langSelect" aria-label="Language">
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="fr">Français</option>
+        </select>
+        <a href="#download" class="btn btn-secondary btn-sm" data-i18n="nav.download">下载</a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="top">
+
+    <!-- HERO -->
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="hero-kicker"><span class="facet" aria-hidden="true"></span>Crystal Launcher <span class="hero-version">v1.2.3</span></p>
+        <h1 class="hero-title">Minecraft,<br><span class="hero-accent">without the setup</span></h1>
+        <p class="hero-desc" data-i18n="hero.desc">版本、整合包、Java 和启动，一次处理好。把时间留给游戏。</p>
+        <div class="hero-actions">
+          <a id="dlHero" class="btn btn-primary btn-lg" href="download/Crystal-Launcher-1.2.3-Windows.exe" download data-i18n="hero.cta">立即下载</a>
+          <a href="#features" class="btn btn-secondary" data-i18n="nav.features">功能</a>
+        </div>
+        <p class="hero-meta">Windows 10+ · macOS · Linux</p>
+      </div>
+
+      <figure class="hero-visual">
+        <div class="shot-frame">
+          <img id="heroShot" src="src/Home-cn.png?v=3" alt="Crystal Launcher 主界面：版本选择与一键启动" class="win-shot"
+               width="1800" height="1200" fetchpriority="high" decoding="async" data-i18n-alt="hero.imageAlt">
+        </div>
+        <figcaption class="shot-note">v1.2.3 · Crystal Launcher</figcaption>
+      </figure>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="features" id="features" aria-labelledby="featuresTitle">
+      <div class="section-head">
+        <p class="section-label"><span>01</span> <span data-i18n="nav.features">功能</span></p>
+        <h2 class="section-title" id="featuresTitle" data-i18n="features.title">为开玩而生</h2>
+      </div>
+      <div class="feature-list">
+        <article class="feature-row">
+          <span class="feature-index">01</span>
+          <h3 class="feat-name" data-i18n="features.simple.name">简洁</h3>
+          <p class="feat-desc" data-i18n="features.simple.desc">干净界面，开箱即玩</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">02</span>
+          <h3 class="feat-name" data-i18n="features.modpack.name">整合包</h3>
+          <p class="feat-desc" data-i18n="features.modpack.desc">.mrpack 拖入即装，Java 自动管理</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">03</span>
+          <h3 class="feat-name" data-i18n="features.music.name">音乐库</h3>
+          <p class="feat-desc" data-i18n="features.music.desc">文件夹即歌单，视频只留音轨，切页不断播</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">04</span>
+          <h3 class="feat-name" data-i18n="features.ai.name">AI 助手</h3>
+          <p class="feat-desc" data-i18n="features.ai.desc">游戏问题，随时问</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- DOWNLOAD -->
+    <section class="download" id="download" aria-labelledby="downloadTitle">
+      <div class="download-panel">
+        <div class="download-copy">
+          <p class="section-label"><span>02</span> <span data-i18n="nav.download">下载</span></p>
+          <h2 class="download-title" id="downloadTitle" data-i18n="download.title">下载后直接开玩</h2>
+          <p class="download-lead" data-i18n="download.lead">选好平台，下载，开玩。</p>
+        </div>
+        <div class="download-action">
+          <a id="dlAuto" class="btn btn-light btn-xl" href="download/Crystal-Launcher-1.2.3-Windows.exe" download>
+            <i class="ph ph-windows-logo" aria-hidden="true"></i> Windows 下载 (.exe)
+          </a>
+          <div class="download-alternatives">
+            <p><a id="dlOther" href="download/Crystal-Launcher-1.2.3-MacOS-arm64.dmg" download>macOS 版下载 (Apple Silicon)</a></p>
+            <p id="dlMacX64Row" hidden><a id="dlMacX64" href="download/Crystal-Launcher-1.2.3-MacOS-x64.dmg" download>macOS 版下载 (Intel)</a></p>
+            <p><a href="download/Crystal-Launcher-1.2.3-Linux-x64.deb" download data-i18n="download.linux">Linux 版下载 (.deb)</a></p>
+          </div>
+          <p class="dl-meta" data-i18n="download.meta">v1.2.3 · Windows 10+ · macOS · Linux · MIT License</p>
+        </div>
+      </div>
+      <p class="dl-note" id="dlNote" data-i18n="download.note">v1.2.3 已发布。遇到问题欢迎在反馈页告诉我们。</p>
+    </section>
+
+    <!-- FAQ -->
+    <section class="faq" id="faq" aria-labelledby="faqTitle">
+      <div class="section-head">
+        <p class="section-label"><span>03</span> FAQ</p>
+        <h2 class="section-title" id="faqTitle" data-i18n="faq.title">常见问题</h2>
+      </div>
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary data-i18n="faq.music.q">音乐存在哪里？</summary>
+          <p data-i18n="faq.music.a">导入时会复制进应用音乐库，删除原始文件不影响播放。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq.video.q">视频为什么只能听声音？</summary>
+          <p data-i18n="faq.video.a">只提取音轨，不复制画面。1GB 视频通常只占约 100MB。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq.platform.q">Windows 能用吗？</summary>
+          <p data-i18n="faq.platform.a">支持 Windows 10+、macOS 和 Linux（.deb）。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq.modpack.q">整合包怎么安装？</summary>
+          <p data-i18n="faq.modpack.a">把 .mrpack 拖进窗口，版本、加载器和 Java 自动管理。</p>
+        </details>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <div class="footer-logo">
+          <img src="/src/icon.png?v=2" alt="" class="footer-logo-img" width="26" height="26">
+          <span>Crystal Launcher</span>
+        </div>
+        <p class="footer-disclaimer" data-i18n="footer.disclaimer">Minecraft 是 Mojang Studios 的商标。本启动器与 Mojang / Microsoft 无关。</p>
+      </div>
+      <p class="footer-legal">© 2026 <span data-i18n="footer.author">小甜瓜</span> · MIT License · <a href="https://github.com/xtg44/Crystal-Launcher" target="_blank" rel="noopener">GitHub</a></p>
+    </div>
+  </footer>
+
+  <!-- AUTH MODAL -->
+  <div class="modal" id="authModal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <button class="auth-close" data-close aria-label="关闭" data-i18n-aria="auth.close">×</button>
+      <h2 class="auth-title" id="authTitle" data-i18n="auth.account">Crystal 账户</h2>
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-tab="login" type="button" data-i18n="auth.tabLogin">登录</button>
+        <button class="auth-tab" data-tab="register" type="button" data-i18n="auth.tabRegister">注册</button>
+      </div>
+
+      <form class="auth-form" id="loginForm">
+        <label><span data-i18n="auth.email">邮箱</span>
+          <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" data-i18n-placeholder="auth.emailPlaceholder">
+        </label>
+        <label><span data-i18n="auth.password">密码</span>
+          <input type="password" name="password" required minlength="6" placeholder="至少 6 位" autocomplete="current-password" data-i18n-placeholder="auth.passwordPlaceholder">
+        </label>
+        <p class="auth-msg" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block" data-i18n="auth.loginBtn">登 录</button>
+      </form>
+
+      <form class="auth-form" id="registerForm" hidden>
+        <label><span data-i18n="auth.username">用户名</span>
+          <input type="text" name="username" required minlength="2" maxlength="20" placeholder="2–20 位" autocomplete="username" data-i18n-placeholder="auth.usernamePlaceholder">
+        </label>
+        <label><span data-i18n="auth.email">邮箱</span>
+          <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" data-i18n-placeholder="auth.emailPlaceholder">
+        </label>
+        <label><span data-i18n="auth.code">验证码</span>
+          <div class="code-row">
+            <input type="text" name="code" inputmode="numeric" maxlength="6" placeholder="6 位验证码" required autocomplete="one-time-code" data-i18n-placeholder="auth.codePlaceholder">
+            <button type="button" class="btn btn-outline btn-sm code-btn" id="sendCodeBtn" data-i18n="auth.sendCode">获取验证码</button>
+          </div>
+        </label>
+        <label><span data-i18n="auth.password">密码</span>
+          <input type="password" name="password" required minlength="6" placeholder="至少 6 位" autocomplete="new-password" data-i18n-placeholder="auth.passwordPlaceholder">
+        </label>
+        <p class="auth-msg" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block" data-i18n="auth.registerBtn">注 册</button>
+      </form>
+
+      <p class="auth-note" id="authNote"></p>
+    </div>
+  </div>
+
+  <script src="i18n.js?v=7"></script>
+  <script src="main.js?v=12"></script>
+  <script src="auth.js?v=7"></script>
+</body>
+</html>
