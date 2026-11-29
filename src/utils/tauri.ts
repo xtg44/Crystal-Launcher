@@ -252,6 +252,11 @@ export async function resetMinecraftSkin(): Promise<void> {
   await invoke('reset_minecraft_skin')
 }
 
+/** 实验室：保存编辑后的 PNG data URL 为皮肤文件 */
+export async function saveSkinPng(dataUrl: string): Promise<string> {
+  return await invoke('save_skin_png', { dataUrl })
+}
+
 /** 把本地皮肤读成 data URL，供 canvas/WebGL 使用 */
 export async function skinDataUrl(path: string): Promise<string> {
   return await invoke('skin_data_url', { path })

@@ -9759,6 +9759,25 @@ async fn save_offline_skin(source_path: String) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// 实验室皮肤编辑器：把 canvas 导出的 PNG data URL 保存成临时皮肤文件。
+#[tauri::command]
+fn save_skin_png(data_url: String) -> Result<String, String> {
+    use base64::Engine;
+    let payload = data_url
+        .split_once(',')
+        .map(|(_, b)| b)
+        .unwrap_or(data_url.as_str());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|e| format!("解析皮肤图像失败: {}", e))?;
+    validate_skin_png(&bytes)?;
+    let dir = app_data_dir().join("skins");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建皮肤目录失败: {}", e))?;
+    let dest = dir.join("editor.png");
+    fs::write(&dest, &bytes).map_err(|e| format!("保存皮肤失败: {}", e))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 /// 把本地皮肤读成 data URL，避免 webview 的 asset:// 协议在 canvas/WebGL 里加载失败。
 #[tauri::command]
 fn skin_data_url(path: String) -> Result<String, String> {
@@ -11098,6 +11117,7 @@ fn main() {
             remove_background_image,
             save_offline_skin,
             skin_data_url,
+            save_skin_png,
             save_csl_local_skin,
             parse_litematic,
             get_block_textures,

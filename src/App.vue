@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import HomeView from "./components/HomeView.vue";
 import VersionSelector from "./components/VersionSelector.vue";
 import DownloadView from "./components/DownloadView.vue";
@@ -13,7 +13,7 @@ import AiAssistantView from "./components/AiAssistantView.vue";
 import MusicView from "./components/MusicView.vue";
 import PluginPage from "./components/PluginPage.vue";
 import PluginCenter from "./components/PluginCenter.vue";
-import LabView from "./components/LabView.vue";
+const LabView = defineAsyncComponent(() => import("./components/LabView.vue"));
 import PlayerBar from "./components/PlayerBar.vue";
 import WhatsNewModal from "./components/WhatsNewModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
@@ -35,6 +35,7 @@ import aiIcon from './assets/icons/ai.svg?raw'
 import settingsIcon from './assets/icons/settings.svg?raw'
 import pluginIcon from './assets/icons/plugin.svg?raw'
 import labIcon from './assets/icons/lab.svg?raw'
+import skinIcon from './assets/icons/skin.svg?raw'
 import mapIcon from './assets/icons/map.svg?raw'
 import litematicaIcon from './assets/icons/litematica.svg?raw'
 
@@ -49,6 +50,7 @@ const navIcons: Record<string, string> = {
   settings: cleanSvg(settingsIcon),
   'plugin-center': cleanSvg(pluginIcon),
   lab: cleanSvg(labIcon),
+  skin: cleanSvg(skinIcon),
   map: cleanSvg(mapIcon),
   litematica: cleanSvg(litematicaIcon),
 }
@@ -513,11 +515,11 @@ const activeIndex = computed(() => {
 })
 
 /** 当前「实验室」激活的子页 id（地图 / litematica），用于二级菜单高亮 */
-const currentLabTab = ref<'map' | 'litematica' | null>(null)
+const currentLabTab = ref<'skin' | 'litematica' | null>(null)
 
 /** 实验室二级菜单项（带 id 供高亮判断） */
 const labChildren = computed(() => [
-  { id: 'map' as const, label: t('app.navLabMap'), icon: navIcons['map'] },
+  { id: 'skin' as const, label: t('app.navLabSkin'), icon: navIcons['skin'] },
   { id: 'litematica' as const, label: t('app.navLabLitematica'), icon: navIcons['litematica'] },
 ])
 
@@ -532,11 +534,11 @@ const handleNavClick = (item: NavItem) => {
   if (item.children?.length) {
     labExpanded.value = true
     currentView.value = 'lab'
-    currentLabTab.value = 'map'
+    currentLabTab.value = 'skin'
     return
   }
   let targetView = item.view
-  let targetTab: 'map' | 'litematica' | null = null
+  let targetTab: 'skin' | 'litematica' | null = null
   // 实验室子项：按 label 匹配，命中则留在二级栏内
   const labChild = labChildren.value.find(c => c.label === item.label)
   if (labChild) {
