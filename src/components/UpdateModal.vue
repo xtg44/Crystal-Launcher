@@ -86,7 +86,7 @@ const primaryDisabled = computed(
  * 不做这个的话，服务端半路不回数据时进度条会永远停在某个百分比。
  */
 let stallTimer: ReturnType<typeof setTimeout> | null = null
-const STALL_MS = 45_000
+const STALL_MS = 90_000
 
 function clearStall() {
   if (stallTimer) {
@@ -114,6 +114,9 @@ async function ensureListeners() {
   listenersReady = true
   unlistenProgress = await listenDownloadFileProgress((p: any) => {
     if (!busy.value) return
+    // 分块下载时后端可能只推 downloaded / progress，不推 stage；
+    // 这里必须重置看门狗，否则只要下载超过 45 秒就会误报 stalled。
+    armStall()
     if (typeof p?.progress === 'number') {
       progress.value = Math.min(100, Math.max(progress.value, Math.round(p.progress)))
     }

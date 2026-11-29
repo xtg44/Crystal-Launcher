@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, AtomicBool, Ordering};
 use std::time::Instant;
 use tauri::{Emitter, Manager, Window};
 use tokio::sync::{Mutex, Semaphore};
@@ -9607,10 +9607,14 @@ async fn download_file(
     let head_req = client
         .head(&url)
         .header("Referer", &referer);
-    let head_resp = match head_req.send().await {
-        Ok(r) => Some(r),
-        Err(e) => {
+    let head_resp = match tokio::time::timeout(Duration::from_secs(15), head_req.send()).await {
+        Ok(Ok(r)) => Some(r),
+        Ok(Err(e)) => {
             eprintln!("HEAD 请求失败 (将回退到 GET): {}", e);
+            None
+        }
+        Err(_) => {
+            eprintln!("HEAD 请求超时 (将回退到 GET)");
             None
         }
     };
@@ -9689,11 +9693,13 @@ async fn download_file(
         return Ok(save_path);
     }
 
-    // 64 线程分块并发下载
-    let chunk_size = 2 * 1024 * 1024u64; // 每块 2MB
+    // 64 线程分块并发下载。块不要太大：否则慢速网络下要等一整块
+    // 下载完才有进度事件，前端看门狗会误判。
+    let chunk_size = 512 * 1024u64; // 每块 512KB
     let num_chunks = ((total_size + chunk_size - 1) / chunk_size).max(1) as usize;
     let actual_threads = num_chunks.min(64);
     let sem = Arc::new(Semaphore::new(actual_threads));
+    let downloaded_total = Arc::new(AtomicU64::new(0));
 
     let _ = window.emit("download-file-progress", json!({
         "stage": format!("下载中 ({} 块, {} 总大小)...", num_chunks, format_bytes(total_size)),
@@ -9727,6 +9733,7 @@ async fn download_file(
         let referer = referer.clone();
         let window = window.clone();
         let chunk_path = chunk_path.clone();
+        let downloaded_total = downloaded_total.clone();
 
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire().await.unwrap();
@@ -9749,19 +9756,32 @@ async fn download_file(
                 {
                     continue;
                 }
-                match resp.bytes().await {
-                    Ok(data) => {
+                match tokio::time::timeout(Duration::from_secs(60), resp.bytes()).await {
+                    Ok(Ok(data)) => {
                         if let Err(e) = fs::write(&chunk_path, &data) {
                             eprintln!("写入分块 {} 失败: {}", i, e);
                             return Err(format!("chunk {} write error", i));
                         }
+                        let done = downloaded_total.fetch_add(data.len() as u64, Ordering::Relaxed)
+                            + data.len() as u64;
+                        let pct = if total_size > 0 {
+                            (done.saturating_mul(95) / total_size).min(95)
+                        } else {
+                            0
+                        };
                         let _ = window.emit("download-file-progress", json!({
+                            "stage": format!("分块下载中 ({}/{})", format_bytes(done), format_bytes(total_size)),
+                            "progress": pct,
+                            "total": total_size,
                             "downloaded": data.len() as u64
                         }));
                         return Ok(());
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         eprintln!("分块 {} 下载失败: {}", i, e);
+                    }
+                    Err(_) => {
+                        eprintln!("分块 {} 下载超时", i);
                     }
                 }
             }
@@ -9829,7 +9849,7 @@ async fn mark_changelog_seen(app_handle: tauri::AppHandle, version: String) -> R
 
 /// 与官方 API 同格式的当前版本标识（API 返回如 "v1.0"）。
 /// Cargo 版本 "1.0.0" 与 "v1.0" 是同一个版本，统一用它做比较基准。
-const CURRENT_VERSION_LABEL: &str = "v1.1";
+const CURRENT_VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// 版本阶段：alpha < beta < RC < 正式版。同一阶段再比阶段号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
