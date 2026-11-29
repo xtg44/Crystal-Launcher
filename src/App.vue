@@ -72,7 +72,9 @@ const currentPluginId = ref('')
 const labExpanded = ref(false)
 const pluginRegistry = ref<PluginInfo[]>([])
 const sidebarVisible = ref<Record<string, boolean>>({})
-const themeColor = ref('#ffffff')
+const themeColor = ref('#B7DBF0')
+/** 标题栏自定义颜色；null = 跟随主题 */
+const headerColor = ref<string | null>(localStorage.getItem('lumia-header-color') || null)
 const bgBlur = ref(Number(localStorage.getItem('lumia-bg-blur')) || 0)
 
 // ===== 动态背景（图片 / GIF / 视频）=====
@@ -340,8 +342,19 @@ function handleTouchBarAction(action: string) {
 
 onMounted(() => {
   const savedTheme = localStorage.getItem('lumia-theme')
-  if (savedTheme) {
+  // 旧的近白色/纯白默认值迁移到更有存在感的水晶蓝；用户自己选的颜色保留
+  const oldLightDefaults = new Set(['', '#ffffff', '#EEF7FD', '#D6EDFA'])
+  if (savedTheme && !oldLightDefaults.has(savedTheme)) {
     themeColor.value = savedTheme
+  } else {
+    themeColor.value = '#B7DBF0'
+    localStorage.setItem('lumia-theme', '#B7DBF0')
+    getConfig().then((config) => {
+      if (!config.theme_color || oldLightDefaults.has(config.theme_color)) {
+        config.theme_color = '#B7DBF0'
+        saveConfig(config).catch(() => {})
+      }
+    }).catch(() => {})
   }
   window.addEventListener('keydown', handleKeydown)
   // 禁用右键菜单
@@ -374,6 +387,9 @@ onMounted(() => {
   // 自动检查新版本（尊重设置里的「自动检查更新」开关，默认开）
   getConfig().then((config) => {
     sidebarVisible.value = (config.sidebar_visible as Record<string, boolean>) || {}
+    if (typeof config.header_color === 'string' && config.header_color) {
+      headerColor.value = config.header_color
+    }
     syncTouchBar()
     const enabled = config.auto_update !== false
     if (enabled) {
@@ -425,6 +441,14 @@ watch(themeColor, (newTheme) => {
   localStorage.setItem('lumia-theme', newTheme)
   getConfig().then(config => {
     config.theme_color = newTheme
+    saveConfig(config).catch(() => {})
+  }).catch(() => {})
+})
+
+watch(headerColor, (newColor) => {
+  localStorage.setItem('lumia-header-color', newColor || '')
+  getConfig().then(config => {
+    config.header_color = newColor
     saveConfig(config).catch(() => {})
   }).catch(() => {})
 })
@@ -545,6 +569,10 @@ const handleThemeChange = (theme: string) => {
   themeColor.value = theme
 }
 
+const handleHeaderColorChange = (color: string | null) => {
+  headerColor.value = color || null
+}
+
 // ===== 显式深色模式（持久化，独立于背景色亮度推断） =====
 const darkMode = ref(localStorage.getItem('lumia-dark-mode') === '1')
 
@@ -590,10 +618,6 @@ function hexToRgb(hex: string) {
   const g = parseInt(hex.slice(3, 5), 16)
   const b = parseInt(hex.slice(5, 7), 16)
   return { r, g, b }
-}
-
-function toHex(r: number, g: number, b: number) {
-  return `#${[r, g, b].map(v => v.toString(16).padStart(2, '0')).join('')}`
 }
 
 const isImageTheme = computed(() => {
@@ -656,24 +680,34 @@ const isDarkTheme = computed(() => {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5
 })
 
-const textColor = computed(() => isDarkTheme.value ? '#ffffff' : '#1d1d1f')
-const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.1)')
+const textColor = computed(() => isDarkTheme.value ? '#ffffff' : '#123044')
+const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(49, 105, 140, 0.30)')
 const headerBg = computed(() => {
-  return isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.72)'
+  if (headerColor.value) return headerColor.value
+  return isDarkTheme.value ? 'rgba(10, 18, 26, 0.86)' : 'rgba(159, 203, 231, 0.96)'
+})
+const headerTextColor = computed(() => {
+  if (!headerColor.value) return textColor.value
+  const { r, g, b } = hexToRgb(headerColor.value)
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#1e2a35' : '#ffffff'
 })
 const cardBg = computed(() => {
-  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.08)' : 'rgba(120, 120, 128, 0.12)'
+  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.58)'
 })
 const indicatorBg = computed(() => {
-  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(120, 120, 128, 0.16)'
+  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(47, 127, 184, 0.18)'
 })
 
 const panelBg = computed(() => {
+  if (isImageTheme.value) {
+    return isDarkTheme.value ? 'rgb(22, 30, 38)' : 'rgba(255, 255, 255, 0.94)'
+  }
   const { r, g, b } = hexToRgb(themeColor.value)
   if (isDarkTheme.value) {
     return `rgb(${Math.round(r * 0.2 + 51)}, ${Math.round(g * 0.2 + 51)}, ${Math.round(b * 0.2 + 51)})`
   }
-  return `rgb(${Math.round(r * 0.85)}, ${Math.round(g * 0.85)}, ${Math.round(b * 0.85)})`
+  // 浅色面板用「主题色向白色提亮」，避免比背景还深
+  return `rgb(${Math.round(r * 0.35 + 255 * 0.65)}, ${Math.round(g * 0.35 + 255 * 0.65)}, ${Math.round(b * 0.35 + 255 * 0.65)})`
 })
 
 // 深色模式的整窗背景：把所选主题色压暗，保证白字可读（不用亮色背景）
@@ -683,15 +717,9 @@ const darkThemeBg = computed(() => {
 })
 
 // 强调色
-const accentColor = computed(() => {
-  const { r, g, b } = hexToRgb(themeColor.value)
-  const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b))
-  if (maxDiff < 30) return isDarkTheme.value ? '#0a84ff' : '#007aff'
-  const cr = 255 - r, cg = 255 - g, cb = 255 - b
-  const cl = (0.299 * cr + 0.587 * cg + 0.114 * cb) / 255
-  const scale = cl > 0.65 ? 0.55 / cl : cl < 0.35 ? 0.45 / cl : 1
-  return toHex(Math.round(cr * scale), Math.round(cg * scale), Math.round(cb * scale))
-})
+/** 水晶蓝：取自 logo 的蓝灰色调，并提高饱和度用于按钮/进度条 */
+const CRYSTAL_BLUE = '#2F7FB8'
+const accentColor = computed(() => isDarkTheme.value ? '#7CC4F5' : CRYSTAL_BLUE)
 
 const accentTextColor = computed(() => {
   const { r, g, b } = hexToRgb(accentColor.value)
@@ -704,22 +732,23 @@ const themeStyle = computed(() => {
     '--text-color': textColor.value,
     '--border-color': borderColor.value,
     '--header-bg': headerBg.value,
+    '--header-text': headerTextColor.value,
     '--card-bg': cardBg.value,
     // 行/卡片悬停色：必须跟随主题，不能落下深色兜底（浅色主题下会变成深底黑字）
-    '--row-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.045)',
-    '--card-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.045)',
+    '--row-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(47, 127, 184, 0.12)',
+    '--card-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(47, 127, 184, 0.12)',
     // 低对比强调底：用于选中项、用户消息气泡等，文字仍用 --text-color 保证可读
     '--accent-soft': (() => {
       const { r, g, b } = hexToRgb(accentColor.value)
-      return `rgba(${r}, ${g}, ${b}, ${isDarkTheme.value ? 0.26 : 0.14})`
+      return `rgba(${r}, ${g}, ${b}, ${isDarkTheme.value ? 0.26 : 0.16})`
     })(),
     '--indicator-bg': indicatorBg.value,
-    '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : '#b3b3b3',
+    '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(49, 105, 140, 0.38)',
     '--progress-fill': accentColor.value,
-    '--input-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#ffffff',
-    '--button-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#e8e8ed',
-    '--button-active': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.2)',
-    '--label-color': isDarkTheme.value ? 'rgba(255, 255, 255, 0.6)' : '#6e6e73',
+    '--input-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#F4FBFF',
+    '--button-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#A5CDE6',
+    '--button-active': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(47, 127, 184, 0.26)',
+    '--label-color': isDarkTheme.value ? 'rgba(255, 255, 255, 0.6)' : '#3F6078',
     '--panel-bg': panelBg.value,
     '--popup-bg': isDarkTheme.value ? panelBg.value : '#ffffff',
     '--popup-shadow': isDarkTheme.value ? '0 16px 50px rgba(0, 0, 0, 0.5)' : '0 12px 40px rgba(0, 0, 0, 0.18)',
@@ -837,7 +866,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
           @back="navigateBackFromConfig"
           @confirm="addToDownloadCenter"
         />
-        <SettingsView v-else-if="currentView === 'settings'" :dark-mode="darkMode" :bg-media-kind="bgMediaKind" :bg-muted="bgMuted" :bg-pause-on-blur="bgPauseOnBlur" @theme-change="handleThemeChange" @dark-mode-change="handleDarkModeChange" @sidebar-change="handleSidebarChange" @blur-change="handleBlurChange" @bg-muted-change="handleBgMutedChange" @bg-pause-on-blur-change="handleBgPauseOnBlurChange" />
+        <SettingsView v-else-if="currentView === 'settings'" :dark-mode="darkMode" :bg-media-kind="bgMediaKind" :bg-muted="bgMuted" :bg-pause-on-blur="bgPauseOnBlur" :header-color="headerColor" @theme-change="handleThemeChange" @header-color-change="handleHeaderColorChange" @dark-mode-change="handleDarkModeChange" @sidebar-change="handleSidebarChange" @blur-change="handleBlurChange" @bg-muted-change="handleBgMutedChange" @bg-pause-on-blur-change="handleBgPauseOnBlurChange" />
         <TerracottaView v-else-if="currentView === 'terracotta'" />
         <MusicView v-else-if="currentView === 'music'" />
         <AiAssistantView v-else-if="currentView === 'ai'" />
@@ -934,6 +963,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 /* 注意：header、sidebar 等仍然需要背景色，否则内容不可见 */
 .header {
   display: flex;
+  color: var(--header-text);
   justify-content: space-between;
   align-items: center;
   padding: 4px 30px 3px 30px;
@@ -960,7 +990,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 .download-status {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 14px;
-  color: var(--text-color);
+  color: var(--header-text);
   white-space: nowrap;
 }
 
@@ -990,6 +1020,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 }
 
 .info-btn {
+  color: var(--header-text);
   background: none;
   border: none;
   cursor: pointer;
@@ -1020,7 +1051,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 .logo-text {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 32px;
-  color: var(--text-color);
+  color: var(--header-text);
   letter-spacing: 0;
 }
 
@@ -1042,7 +1073,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 .close-btn svg {
   width: 24px;
   height: 24px;
-  color: var(--text-color);
+  color: var(--header-text);
 }
 
 .main-content {

@@ -148,6 +148,9 @@ pub struct AppConfig {
     /// 主题颜色（十六进制颜色值 或 data:image 格式的自定义背景图）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_color: Option<String>,
+    /// 标题栏颜色（None = 跟随主题）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_color: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -216,6 +219,7 @@ impl Default for AppConfig {
             known_mainland: None,
             sidebar_visible: default_sidebar_visible(),
             theme_color: None,
+            header_color: None,
         }
     }
 }

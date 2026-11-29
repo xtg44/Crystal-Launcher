@@ -12,6 +12,7 @@ const { t } = useI18n()
 
 const emit = defineEmits<{
   (e: 'theme-change', theme: string): void
+  (e: 'header-color-change', color: string | null): void
   (e: 'dark-mode-change', enabled: boolean): void
   (e: 'sidebar-change'): void
   (e: 'blur-change', blur: number): void
@@ -21,6 +22,8 @@ const emit = defineEmits<{
 
 const props = defineProps<{
   darkMode?: boolean
+  /** 自定义标题栏颜色；null = 跟随主题 */
+  headerColor?: string | null
   /** 当前背景的媒体类型，用于决定要不要显示「仅视频可用」的选项 */
   bgMediaKind?: 'none' | 'image' | 'video'
   bgMuted?: boolean
@@ -37,7 +40,9 @@ const autoRestartUpdate = ref(false)
 const SIDEBAR_KEYS = ['home', 'version', 'download', 'terracotta', 'music', 'ai', 'pluginCenter', 'settings'] as const
 const sidebarVisible = ref<Record<string, boolean>>({})
 const javaArgs = ref('')
-const selectedTheme = ref('#ffffff')
+const selectedTheme = ref('#B7DBF0')
+const selectedHeaderColor = ref('#9FCBE7')
+const headerFollowTheme = ref(true)
 const customBackground = ref<string | null>(null)
 const customBgPreviewUrl = computed(() => {
   const bg = customBackground.value
@@ -138,9 +143,10 @@ const appVersion = ref('')
 const devClickCount = ref(0)
 let devClickTimer: ReturnType<typeof setTimeout> | null = null
 
+// 浅色系 + 水晶蓝：避免大面积深色，让整体观感更轻
 const themes = [
-  '#ffffff', '#e94560', '#ff6b6b', '#feca57', '#48dbfb', 
-  '#1dd1a1', '#5f27cd', '#ff9ff3', '#54a0ff', '#00d2d3', '#ff9f43'
+  '#B7DBF0', '#A9D3EA', '#9BCAE5', '#8FC1DE',
+  '#B9E0D8', '#C7CFF0', '#F3E3C8', '#CBD8E3',
 ]
 
 async function loadConfig() {
@@ -164,9 +170,12 @@ async function loadConfig() {
     const tc = (config.theme_color as string) || ''
     if (tc && !tc.startsWith('#')) {
       customBackground.value = tc
-    } else if (tc) {
+    } else if (tc && tc !== '#ffffff' && tc !== '#EEF7FD' && tc !== '#D6EDFA') {
       selectedTheme.value = tc
     }
+    const hc = (config.header_color as string) || ''
+    headerFollowTheme.value = !hc
+    if (hc) selectedHeaderColor.value = hc
   } catch (err) {
     console.error('加载配置失败:', err)
   }
@@ -325,7 +334,7 @@ async function saveAiConfig() {
   }
 }
 
-const handleThemeSelect = async (color: string) => {
+const applyThemeColor = async (color: string) => {
   if (customBackground.value) {
     try {
       await removeBackgroundImage(customBackground.value)
@@ -334,6 +343,28 @@ const handleThemeSelect = async (color: string) => {
   selectedTheme.value = color
   customBackground.value = null
   emit('theme-change', color)
+}
+
+const handleThemeSelect = async (color: string) => {
+  await applyThemeColor(color)
+}
+
+const onCustomThemeColor = async (e: Event) => {
+  await applyThemeColor((e.target as HTMLInputElement).value)
+}
+
+const resetThemeColor = async () => {
+  await applyThemeColor('#B7DBF0')
+}
+
+const onHeaderColorInput = (e: Event) => {
+  selectedHeaderColor.value = (e.target as HTMLInputElement).value
+  headerFollowTheme.value = false
+  emit('header-color-change', selectedHeaderColor.value)
+}
+
+const onHeaderFollowChange = () => {
+  emit('header-color-change', headerFollowTheme.value ? null : selectedHeaderColor.value)
 }
 
 /**
@@ -524,6 +555,37 @@ function handleVersionClick(e: MouseEvent) {
             @click="handleThemeSelect(color)"
             :style="{ background: color }"
           ></button>
+        </div>
+        <div class="color-custom-label">{{ t('settings.themeBackground') }}</div>
+        <div class="color-custom-row">
+          <input
+            type="color"
+            class="color-picker"
+            :value="customBackground ? '#B7DBF0' : selectedTheme"
+            @input="onCustomThemeColor"
+            :aria-label="t('settings.themeBackground')"
+          />
+          <span class="color-code">{{ customBackground ? t('settings.customBg') : selectedTheme }}</span>
+          <button class="color-reset-btn" @click="resetThemeColor">{{ t('settings.reset') }}</button>
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-label">{{ t('settings.titleBarColor') }}</div>
+        <div class="color-custom-row">
+          <input
+            type="color"
+            class="color-picker"
+            :value="selectedHeaderColor"
+            :disabled="headerFollowTheme"
+            @input="onHeaderColorInput"
+            :aria-label="t('settings.titleBarColor')"
+          />
+          <span class="color-code">{{ headerFollowTheme ? t('settings.followTheme') : selectedHeaderColor }}</span>
+          <label class="follow-toggle">
+            <input type="checkbox" v-model="headerFollowTheme" @change="onHeaderFollowChange" />
+            <span>{{ t('settings.followTheme') }}</span>
+          </label>
         </div>
       </div>
 
@@ -932,6 +994,72 @@ function handleVersionClick(e: MouseEvent) {
 }
 .color-btn.active {
   border-color: var(--text-color);
+}
+.color-custom-label {
+  margin-top: 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--label-color);
+}
+.color-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.color-picker {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 2px solid var(--border-color);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.color-picker::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+.color-picker::-webkit-color-swatch {
+  border: none;
+  border-radius: 5px;
+}
+.color-picker:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.color-code {
+  font-family: 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--label-color);
+  min-width: 72px;
+}
+.color-reset-btn {
+  margin-left: auto;
+  padding: 5px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--button-bg);
+  color: var(--text-color);
+  font-size: 12px;
+  cursor: pointer;
+}
+.color-reset-btn:hover {
+  background: var(--button-active);
+}
+.follow-toggle {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--label-color);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.follow-toggle input {
+  accent-color: var(--accent-color);
 }
 .custom-bg-area {
   display: flex;
