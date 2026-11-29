@@ -62,7 +62,7 @@ export const lzh = {
     themeBackground: '主體背景色',
     titleBarColor: '頂欄之色',
     followTheme: '隨本體',
-    customColor: '自定',
+    customColor: '自定之色',
     reset: '復其初',
     darkMode: '玄色模式',
     customBg: '自定之背景',

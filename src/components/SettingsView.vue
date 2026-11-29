@@ -145,8 +145,14 @@ let devClickTimer: ReturnType<typeof setTimeout> | null = null
 
 // 浅色系 + 水晶蓝：避免大面积深色，让整体观感更轻
 const themes = [
-  '#B7DBF0', '#A9D3EA', '#9BCAE5', '#8FC1DE',
-  '#B9E0D8', '#C7CFF0', '#F3E3C8', '#CBD8E3',
+  '#B7DBF0', // 水晶蓝
+  '#C9E8DD', // 薄荷
+  '#D8D5F0', // 淡紫
+  '#F3D9C6', // 蜜桃
+  '#F0D2DD', // 浅玫
+  '#EFE5C8', // 沙金
+  '#D9E7CF', // 鼠尾草
+  '#D8E1EA', // 雾灰
 ]
 
 async function loadConfig() {
@@ -556,36 +562,45 @@ function handleVersionClick(e: MouseEvent) {
             :style="{ background: color }"
           ></button>
         </div>
-        <div class="color-custom-label">{{ t('settings.themeBackground') }}</div>
-        <div class="color-custom-row">
-          <input
-            type="color"
-            class="color-picker"
-            :value="customBackground ? '#B7DBF0' : selectedTheme"
-            @input="onCustomThemeColor"
-            :aria-label="t('settings.themeBackground')"
-          />
-          <span class="color-code">{{ customBackground ? t('settings.customBg') : selectedTheme }}</span>
-          <button class="color-reset-btn" @click="resetThemeColor">{{ t('settings.reset') }}</button>
-        </div>
       </div>
 
       <div class="setting-card">
-        <div class="setting-label">{{ t('settings.titleBarColor') }}</div>
-        <div class="color-custom-row">
-          <input
-            type="color"
-            class="color-picker"
-            :value="selectedHeaderColor"
-            :disabled="headerFollowTheme"
-            @input="onHeaderColorInput"
-            :aria-label="t('settings.titleBarColor')"
-          />
-          <span class="color-code">{{ headerFollowTheme ? t('settings.followTheme') : selectedHeaderColor }}</span>
-          <label class="follow-toggle">
-            <input type="checkbox" v-model="headerFollowTheme" @change="onHeaderFollowChange" />
-            <span>{{ t('settings.followTheme') }}</span>
-          </label>
+        <div class="setting-label">{{ t('settings.customColor') }}</div>
+
+        <div class="custom-color-block">
+          <div class="custom-color-title">{{ t('settings.themeBackground') }}</div>
+          <div class="color-custom-row">
+            <input
+              type="color"
+              class="color-picker"
+              :value="customBackground ? '#B7DBF0' : selectedTheme"
+              @input="onCustomThemeColor"
+              :aria-label="t('settings.themeBackground')"
+            />
+            <span class="color-code">{{ customBackground ? t('settings.customBg') : selectedTheme }}</span>
+            <button class="color-reset-btn" @click="resetThemeColor">{{ t('settings.reset') }}</button>
+          </div>
+        </div>
+
+        <div class="custom-divider"></div>
+
+        <div class="custom-color-block">
+          <div class="custom-color-title">{{ t('settings.titleBarColor') }}</div>
+          <div class="color-custom-row">
+            <input
+              type="color"
+              class="color-picker"
+              :value="selectedHeaderColor"
+              :disabled="headerFollowTheme"
+              @input="onHeaderColorInput"
+              :aria-label="t('settings.titleBarColor')"
+            />
+            <span class="color-code">{{ headerFollowTheme ? t('settings.followTheme') : selectedHeaderColor }}</span>
+            <label class="follow-toggle">
+              <input type="checkbox" v-model="headerFollowTheme" @change="onHeaderFollowChange" />
+              <span>{{ t('settings.followTheme') }}</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -995,11 +1010,19 @@ function handleVersionClick(e: MouseEvent) {
 .color-btn.active {
   border-color: var(--text-color);
 }
-.color-custom-label {
-  margin-top: 12px;
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--label-color);
+.custom-color-block {
+  margin-bottom: 2px;
+}
+.custom-color-title {
+  margin-bottom: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-color);
+}
+.custom-divider {
+  height: 1px;
+  margin: 12px 0;
+  background: var(--border-color);
 }
 .color-custom-row {
   display: flex;

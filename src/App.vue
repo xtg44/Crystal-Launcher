@@ -620,6 +620,13 @@ function hexToRgb(hex: string) {
   return { r, g, b }
 }
 
+/** 让标题栏跟随主体：浅色主体压暗一点，深色主题提亮一点 */
+function shadeHex(hex: string, factor: number) {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)))
+  const { r, g, b } = hexToRgb(hex)
+  return `rgb(${clamp(r * factor)}, ${clamp(g * factor)}, ${clamp(b * factor)})`
+}
+
 const isImageTheme = computed(() => {
   const tc = themeColor.value
   return tc && !tc.startsWith('#')
@@ -684,7 +691,11 @@ const textColor = computed(() => isDarkTheme.value ? '#ffffff' : '#123044')
 const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(49, 105, 140, 0.30)')
 const headerBg = computed(() => {
   if (headerColor.value) return headerColor.value
-  return isDarkTheme.value ? 'rgba(10, 18, 26, 0.86)' : 'rgba(159, 203, 231, 0.96)'
+  if (isImageTheme.value) {
+    return isDarkTheme.value ? 'rgba(10, 18, 26, 0.86)' : 'rgba(255, 255, 255, 0.78)'
+  }
+  // 跟随主体：由主体色推导标题栏，而不是写死一个相近的蓝色
+  return shadeHex(themeColor.value, isDarkTheme.value ? 1.18 : 0.90)
 })
 const headerTextColor = computed(() => {
   if (!headerColor.value) return textColor.value
