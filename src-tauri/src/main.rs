@@ -151,6 +151,9 @@ pub struct AppConfig {
     /// 标题栏颜色（None = 跟随主题）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_color: Option<String>,
+    /// 离线模式使用的启动器头像皮肤（仅启动器显示；游戏内仍由 Minecraft 决定）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_skin_path: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -220,6 +223,7 @@ impl Default for AppConfig {
             sidebar_visible: default_sidebar_visible(),
             theme_color: None,
             header_color: None,
+            offline_skin_path: None,
         }
     }
 }
@@ -9621,6 +9625,102 @@ async fn remove_background_image(path: String) -> Result<(), String> {
     Ok(())
 }
 
+// ========== 7.055 Minecraft 皮肤 ==========
+
+/// 校验 PNG 皮肤：必须是 64x64 或 64x32，且不超过 2MB。
+/// 只读 PNG 头，不引入图片解码库。
+fn validate_skin_png(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("请选择 PNG 格式的 Minecraft 皮肤".to_string());
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width != 64 || (height != 64 && height != 32) {
+        return Err(format!(
+            "皮肤尺寸应为 64x64（或旧版 64x32），当前是 {}x{}",
+            width, height
+        ));
+    }
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("皮肤文件不能超过 2MB".to_string());
+    }
+    Ok(())
+}
+
+/// 离线模式：把皮肤复制到启动器数据目录，作为启动器头像使用。
+/// 注意：离线启动时游戏内皮肤仍由 Minecraft 的默认规则决定，这里只影响启动器显示。
+#[tauri::command]
+async fn save_offline_skin(source_path: String) -> Result<String, String> {
+    let bytes = fs::read(&source_path).map_err(|e| format!("读取皮肤文件失败: {}", e))?;
+    validate_skin_png(&bytes)?;
+
+    let dir = app_data_dir().join("skins");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建皮肤目录失败: {}", e))?;
+    let dest = dir.join("offline.png");
+    fs::write(&dest, &bytes).map_err(|e| format!("保存皮肤失败: {}", e))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 正版账号：把皮肤上传到 Minecraft 服务，游戏内立即生效。
+#[tauri::command]
+async fn upload_minecraft_skin(
+    app_handle: tauri::AppHandle,
+    source_path: String,
+    variant: String,
+) -> Result<(), String> {
+    let bytes = fs::read(&source_path).map_err(|e| format!("读取皮肤文件失败: {}", e))?;
+    validate_skin_png(&bytes)?;
+
+    let token = {
+        let state = app_handle.state::<AppState>();
+        let cfg = state.config.lock().await;
+        cfg.ms_access_token.clone()
+    };
+    let token = token.ok_or_else(|| "请先登录 Microsoft 账号".to_string())?;
+
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name("skin.png")
+        .mime_str("image/png")
+        .map_err(|e| format!("构造皮肤上传请求失败: {}", e))?;
+    let form = reqwest::multipart::Form::new()
+        .text("variant", if variant == "slim" { "slim" } else { "classic" })
+        .part("file", part);
+
+    let client = reqwest::Client::builder()
+        .user_agent("Crystal-Launcher/0.1")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("创建上传客户端失败: {}", e))?;
+    let resp = client
+        .put("https://api.minecraftservices.com/minecraft/profile/skins")
+        .bearer_auth(&token)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("皮肤上传失败: {}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                v.get("errorMessage")
+                    .or_else(|| v.get("error"))
+                    .or_else(|| v.get("message"))
+                    .and_then(|s| s.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or(body);
+        if status.as_u16() == 401 {
+            return Err("登录已过期，请重新登录 Microsoft 账号".to_string());
+        }
+        return Err(format!("皮肤上传失败 (HTTP {}): {}", status.as_u16(), detail));
+    }
+    Ok(())
+}
+
 // ========== 7.06 工具箱 - 32线程快速下载器 ==========
 #[tauri::command]
 async fn download_file(
@@ -10738,6 +10838,8 @@ fn main() {
             save_background_image,
             import_background_media,
             remove_background_image,
+            save_offline_skin,
+            upload_minecraft_skin,
             download_file,
         ])
         .run(tauri::generate_context!())

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress } from '../utils/tauri.ts'
+import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, uploadMinecraftSkin } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
 import { resolveLocale, applyLocale } from '../i18n/index.ts'
 import { toast } from '../utils/toast.ts'
@@ -8,6 +8,7 @@ import { triggerEasterEgg } from '../utils/dev.ts'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import AppSelect from './AppSelect.vue'
 import ColorPicker from './ColorPicker.vue'
+import steveAvatar from '../assets/icons/steve.png'
 
 const { t } = useI18n()
 
@@ -44,6 +45,33 @@ const javaArgs = ref('')
 const selectedTheme = ref('#B7DBF0')
 const selectedHeaderColor = ref('#9FCBE7')
 const headerFollowTheme = ref(true)
+
+// ===== Minecraft 皮肤 =====
+const msUuid = ref('')
+const offlineSkinPath = ref('')
+const skinFilePath = ref('')
+const skinVariant = ref<'classic' | 'slim'>('classic')
+const skinUploading = ref(false)
+const skinError = ref('')
+const skinBust = ref(Date.now())
+const skinIsOnline = computed(() => !!msUuid.value)
+const skinVariantOptions = computed(() => [
+  { value: 'classic', label: t('settings.skinClassic') },
+  { value: 'slim', label: t('settings.skinSlim') },
+])
+const skinPreviewUrl = computed(() => {
+  if (skinFilePath.value) return convertFileSrc(skinFilePath.value)
+  if (msUuid.value) {
+    return `https://visage.surgeplay.com/face/128/${msUuid.value}?t=${skinBust.value}`
+  }
+  if (offlineSkinPath.value) return convertFileSrc(offlineSkinPath.value)
+  return steveAvatar
+})
+const skinFileName = computed(() => {
+  if (!skinFilePath.value) return ''
+  const parts = skinFilePath.value.split(/[\\/]/)
+  return parts[parts.length - 1] || skinFilePath.value
+})
 const customBackground = ref<string | null>(null)
 const customBgPreviewUrl = computed(() => {
   const bg = customBackground.value
@@ -172,6 +200,8 @@ async function loadConfig() {
     autoDownloadUpdate.value = config.auto_download_update !== false
     autoRestartUpdate.value = config.auto_restart_update === true
     javaArgs.value = (config.java_args as string) || ''
+    msUuid.value = (config.ms_uuid as string) || ''
+    offlineSkinPath.value = (config.offline_skin_path as string) || ''
     sidebarVisible.value = (config.sidebar_visible as Record<string, boolean>) || {}
     // 恢复自定义背景/主题色
     const tc = (config.theme_color as string) || ''
@@ -378,6 +408,49 @@ const onHeaderColorPicked = (color: string) => {
 
 const onHeaderFollowChange = () => {
   emit('header-color-change', headerFollowTheme.value ? null : selectedHeaderColor.value)
+}
+
+// ===== Minecraft 皮肤操作 =====
+async function pickSkin() {
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    if (typeof selected === 'string' && selected) {
+      skinFilePath.value = selected
+      skinError.value = ''
+    }
+  } catch (err) {
+    skinError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function applySkin() {
+  if (!skinFilePath.value || skinUploading.value) return
+  skinUploading.value = true
+  skinError.value = ''
+  try {
+    if (msUuid.value) {
+      await uploadMinecraftSkin(skinFilePath.value, skinVariant.value)
+      toast(t('settings.skinUploaded'), 'success')
+    } else {
+      const dest = await saveOfflineSkin(skinFilePath.value)
+      const config = await getConfig()
+      config.offline_skin_path = dest
+      await saveConfig(config)
+      offlineSkinPath.value = dest
+      toast(t('settings.skinSaved'), 'success')
+    }
+    skinBust.value = Date.now()
+    window.dispatchEvent(new CustomEvent('crystal-skin-updated'))
+    skinFilePath.value = ''
+  } catch (err) {
+    skinError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    skinUploading.value = false
+  }
 }
 
 /**
@@ -716,6 +789,38 @@ function handleVersionClick(e: MouseEvent) {
     </div>
 
     <div class="settings-section">
+      <div class="section-title">{{ t('settings.minecraftSkin') }}</div>
+
+      <div class="setting-card">
+        <div class="skin-row">
+          <img :src="skinPreviewUrl" class="skin-preview" alt="skin" />
+          <div class="skin-controls">
+            <div class="skin-hint">
+              {{ skinIsOnline ? t('settings.skinOnlineHint') : t('settings.skinOfflineHint') }}
+            </div>
+            <div class="skin-actions">
+              <button class="browse-btn" @click="pickSkin">{{ t('settings.chooseSkin') }}</button>
+              <AppSelect
+                v-if="skinIsOnline"
+                v-model="skinVariant"
+                :options="skinVariantOptions"
+              />
+              <button
+                class="browse-btn skin-apply"
+                :disabled="!skinFilePath || skinUploading"
+                @click="applySkin"
+              >
+                {{ skinUploading ? t('settings.skinUploading') : t('settings.applySkin') }}
+              </button>
+            </div>
+            <div v-if="skinFileName" class="setting-hint">{{ skinFileName }}</div>
+            <div v-if="skinError" class="skin-error">{{ skinError }}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
       <div class="section-title">{{ t('settings.other') }}</div>
 
       <div class="setting-card">
@@ -992,6 +1097,50 @@ function handleVersionClick(e: MouseEvent) {
 .browse-btn:active {
   transform: scale(0.97);
   background-color: var(--button-active);
+}
+.skin-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.skin-preview {
+  width: 84px;
+  height: 84px;
+  border-radius: 12px;
+  object-fit: cover;
+  image-rendering: pixelated;
+  background: var(--button-bg);
+  border: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+.skin-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skin-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--label-color);
+}
+.skin-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.skin-actions :deep(.app-select) {
+  min-width: 120px;
+}
+.skin-apply:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.skin-error {
+  font-size: 12px;
+  color: #c0392b;
 }
 .color-grid {
   display: grid;

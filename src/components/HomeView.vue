@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
 import { getLocalVersions, launchGame, getConfig, saveConfig, listenLaunchStatus, openUrl, getOfflineUuid, getIconUrl, offlineModeAllowed } from '../utils/tauri.ts'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { cleanSvg } from '../utils/svg.ts'
 import { useAuth } from '../utils/auth.ts'
 import { useI18n } from 'vue-i18n'
@@ -66,6 +67,7 @@ interface LaunchStatePayload {
 // 离线默认皮肤头像：18 选 1，与游戏内选择算法一致（1.21.5+ 新默认皮肤）
 const offlineAvatarUrl = ref('')
 const offlineSkinName = ref('steve')
+const onlineSkinBust = ref(Date.now())
 let unlistenLaunchStatus: (() => void) | null = null
 
 let uuidTimer: ReturnType<typeof setTimeout> | null = null
@@ -77,6 +79,13 @@ async function refreshOfflineSkinModel() {
     return
   }
   try {
+    const config = await getConfig()
+    const custom = (config.offline_skin_path as string) || ''
+    if (custom) {
+      offlineAvatarUrl.value = convertFileSrc(custom)
+      offlineSkinName.value = 'custom'
+      return
+    }
     const info = await getOfflineUuid(name)
     offlineAvatarUrl.value = await getIconUrl(`skins/${info.skinIndex}.png`)
     offlineSkinName.value = info.skinName
@@ -219,6 +228,7 @@ onMounted(async () => {
   }
   loadVersions()
   refreshOfflineSkinModel()
+  window.addEventListener('crystal-skin-updated', onSkinUpdated)
   
   unlistenLaunchStatus = await listenLaunchStatus((data: any) => {
     const stage = data.stage ? String(data.stage) : ''
@@ -249,10 +259,16 @@ onMounted(async () => {
   })
 })
 
+function onSkinUpdated() {
+  onlineSkinBust.value = Date.now()
+  refreshOfflineSkinModel()
+}
+
 onUnmounted(() => {
   if (unlistenLaunchStatus) {
     unlistenLaunchStatus()
   }
+  window.removeEventListener('crystal-skin-updated', onSkinUpdated)
 })
 
 // 提供给父组件（App.vue / Touch Bar 启动按钮）调用
@@ -294,7 +310,7 @@ defineExpose({ handleLaunch, selectedVersion })
     <div v-if="showProfile" class="avatar-section">
       <img
         v-if="isOnline && isLoggedIn && msUuid"
-        :src="`https://visage.surgeplay.com/face/128/${msUuid}`"
+        :src="`https://visage.surgeplay.com/face/128/${msUuid}?t=${onlineSkinBust}`"
         class="avatar-image"
         :alt="t('home.avatar')"
       />

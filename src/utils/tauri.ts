@@ -175,6 +175,16 @@ export async function removeBackgroundImage(path: string): Promise<void> {
   return await invoke('remove_background_image', { path })
 }
 
+/** 离线模式：保存启动器头像皮肤，返回新的文件路径 */
+export async function saveOfflineSkin(sourcePath: string): Promise<string> {
+  return await invoke('save_offline_skin', { sourcePath })
+}
+
+/** 正版账号：上传 Minecraft 皮肤（variant: classic / slim） */
+export async function uploadMinecraftSkin(sourcePath: string, variant: string): Promise<void> {
+  await invoke('upload_minecraft_skin', { sourcePath, variant })
+}
+
 export async function downloadFile(url: string, savePath: string): Promise<string> {
   return await invoke('download_file', { url, savePath })
 }
