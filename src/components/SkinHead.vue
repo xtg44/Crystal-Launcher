@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { SkinViewer } from 'skinview3d'
+import { onMounted, ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
   src: string
@@ -10,88 +9,59 @@ const props = withDefaults(defineProps<{
 })
 
 const canvas = ref<HTMLCanvasElement | null>(null)
-let viewer: SkinViewer | null = null
-let loadSeq = 0
+let loadedSrc = ''
 
-function applyHeadOnlyLayout() {
-  if (!viewer) return
-  const skin = viewer.playerObject.skin
-  // 只保留头部（含 3D 外层帽子）；身体、手臂、腿、披风都不参与渲染。
-  skin.body.visible = false
-  skin.rightArm.visible = false
-  skin.leftArm.visible = false
-  skin.rightLeg.visible = false
-  skin.leftLeg.visible = false
-  skin.head.visible = true
-  viewer.playerObject.cape.visible = false
-  viewer.playerObject.elytra.visible = false
-  viewer.playerObject.ears.visible = false
+function drawSkin(img: HTMLImageElement) {
+  const el = canvas.value
+  if (!el) return
+  const size = props.size
+  const ratio = window.devicePixelRatio || 1
+  el.width = Math.round(size * ratio)
+  el.height = Math.round(size * ratio)
+  el.style.width = `${size}px`
+  el.style.height = `${size}px`
+  const ctx = el.getContext('2d')
+  if (!ctx) return
+  ctx.imageSmoothingEnabled = false
+  ctx.clearRect(0, 0, el.width, el.height)
 
-  // 把整个 skin 原点移到 0，只留头部；相机固定正面，避免不同皮肤包围盒
-  // 把头部推歪。z=15 让正面约 85px，外层约 96px（画布 120px）。
-  skin.position.y = 0
-  viewer.camera.fov = 38
-  viewer.controls.target.set(0, 0, 0)
-  viewer.camera.position.set(0, 0, 15)
-  viewer.controls.update()
-  viewer.camera.lookAt(0, 0, 0)
-  viewer.autoRotate = false
-  viewer.controls.enabled = false
-  viewer.render()
+  // Minecraft 头部正面：base (8,8)，outer layer (40,8)，都是 8x8。
+  // 兼容 64x32 老皮肤与 2x/4x 高清皮肤。
+  const unit = img.naturalWidth / 64
+  ctx.drawImage(img, 8 * unit, 8 * unit, 8 * unit, 8 * unit, 0, 0, el.width, el.height)
+  if (img.naturalWidth >= 64 && img.naturalHeight >= 16) {
+    ctx.drawImage(img, 40 * unit, 8 * unit, 8 * unit, 8 * unit, 0, 0, el.width, el.height)
+  }
 }
 
-function loadSkin(src: string) {
-  if (!viewer || !src) return
-  const seq = ++loadSeq
-  // 用 <img> 自己加载，再把 HTMLImageElement 交给 skinview3d。
-  // 这样不依赖 TextureLoader 的 CORS 处理，asset:// 本地皮肤也能正常用。
+function load(src: string) {
+  if (!src || src === loadedSrc) return
+  loadedSrc = src
   const img = new Image()
-  img.onload = () => {
-    if (seq !== loadSeq || !viewer) return
-    viewer.loadSkin(img)
-    applyHeadOnlyLayout()
-  }
+  img.onload = () => drawSkin(img)
   img.onerror = () => {
-    // 皮肤加载失败时保持透明画布，不阻塞主页
+    const el = canvas.value
+    if (!el) return
+    const ctx = el.getContext('2d')
+    if (ctx) {
+      ctx.clearRect(0, 0, el.width, el.height)
+      ctx.fillStyle = '#8baec7'
+      ctx.fillRect(0, 0, el.width, el.height)
+    }
   }
   img.src = src
 }
 
-function createViewer() {
-  if (!canvas.value) return
-  viewer = new SkinViewer({
-    canvas: canvas.value,
-    width: props.size,
-    height: props.size,
-    enableControls: false,
-  })
-  viewer.background = null
-  viewer.autoRotate = false
-  viewer.controls.enabled = false
-  loadSkin(props.src)
-}
-
-onMounted(createViewer)
-
-watch(() => props.src, (src) => {
-  loadSkin(src)
-})
-
-watch(() => props.size, (size) => {
-  if (!viewer) return
-  viewer.width = size
-  viewer.height = size
-  applyHeadOnlyLayout()
-})
-
-onBeforeUnmount(() => {
-  viewer?.dispose()
-  viewer = null
+onMounted(() => load(props.src))
+watch(() => props.src, (src) => load(src))
+watch(() => props.size, () => {
+  loadedSrc = ''
+  load(props.src)
 })
 </script>
 
 <template>
-  <canvas ref="canvas" class="skin-head" role="img" aria-label="Minecraft skin head"></canvas>
+  <canvas ref="canvas" class="skin-head" role="img" aria-label="Minecraft avatar"></canvas>
 </template>
 
 <style scoped>
