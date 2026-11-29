@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SkinViewer } from 'skinview3d'
-import * as THREE from 'three'
 
 const props = withDefaults(defineProps<{
   src: string
@@ -28,16 +27,14 @@ function applyHeadOnlyLayout() {
   viewer.playerObject.elytra.visible = false
   viewer.playerObject.ears.visible = false
 
-  // 用头部包围盒算中心和距离，避免不同模型/帽子层把画面顶出画布。
+  // 把整个 skin 原点移到 0，只留头部；相机固定正面，避免不同皮肤包围盒
+  // 把头部推歪。z=15 让正面约 85px，外层约 96px（画布 120px）。
+  skin.position.y = 0
   viewer.camera.fov = 38
-  const box = new THREE.Box3().setFromObject(skin.head)
-  const center = box.getCenter(new THREE.Vector3())
-  const dims = box.getSize(new THREE.Vector3())
-  const dist = ((dims.y / 2) / Math.tan((38 / 180 * Math.PI) / 2)) * 0.75
-  viewer.controls.target.copy(center)
-  viewer.camera.position.set(center.x, center.y, center.z + dist)
+  viewer.controls.target.set(0, 0, 0)
+  viewer.camera.position.set(0, 0, 15)
   viewer.controls.update()
-  viewer.camera.lookAt(center)
+  viewer.camera.lookAt(0, 0, 0)
   viewer.autoRotate = false
   viewer.controls.enabled = false
   viewer.render()
