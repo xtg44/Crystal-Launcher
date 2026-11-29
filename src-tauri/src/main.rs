@@ -9757,6 +9757,15 @@ async fn save_offline_skin(source_path: String) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// 把本地皮肤读成 data URL，避免 webview 的 asset:// 协议在 canvas/WebGL 里加载失败。
+#[tauri::command]
+fn skin_data_url(path: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = fs::read(&path).map_err(|e| format!("读取皮肤文件失败: {}", e))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:image/png;base64,{}", b64))
+}
+
 /// 离线模式：把皮肤写入每个已安装版本的 CustomSkinLoader 本地皮肤目录。
 /// 只写皮肤文件，不安装/修改 CustomSkinLoader 模组。
 /// 返回写入成功的版本数量。
@@ -10984,6 +10993,7 @@ fn main() {
             import_background_media,
             remove_background_image,
             save_offline_skin,
+            skin_data_url,
             save_csl_local_skin,
             upload_minecraft_skin,
             download_file,

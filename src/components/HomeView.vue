@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
-import { getLocalVersions, launchGame, getConfig, saveConfig, listenLaunchStatus, openUrl, getOfflineUuid, getIconUrl, offlineModeAllowed } from '../utils/tauri.ts'
-import { convertFileSrc } from '@tauri-apps/api/core'
+import { ref, computed, onMounted, watch, onUnmounted, defineAsyncComponent } from 'vue'
+import { getLocalVersions, launchGame, getConfig, saveConfig, listenLaunchStatus, openUrl, getOfflineUuid, getIconUrl, offlineModeAllowed, skinDataUrl } from '../utils/tauri.ts'
 import { cleanSvg } from '../utils/svg.ts'
 import { useAuth } from '../utils/auth.ts'
 import { useI18n } from 'vue-i18n'
@@ -12,7 +11,7 @@ import PluginInject from './PluginInject.vue'
 import microsoftSvg from '../assets/icons/microsoft.svg?raw'
 import offlineSvg from '../assets/icons/offline.svg?raw'
 import steveAvatar from '../assets/icons/steve.png'
-import SkinHead from './SkinHead.vue'
+const SkinHead = defineAsyncComponent(() => import('./SkinHead.vue'))
 
 const { t } = useI18n()
 
@@ -85,7 +84,7 @@ async function refreshOfflineSkinModel() {
     const config = await getConfig()
     const custom = (config.offline_skin_path as string) || ''
     if (custom) {
-      offlineAvatarUrl.value = convertFileSrc(custom)
+      offlineAvatarUrl.value = await skinDataUrl(custom)
       offlineSkinName.value = 'custom'
       offlineIsCustomSkin.value = true
       return
