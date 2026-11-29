@@ -138,6 +138,34 @@ function shapeParts(name: string, props: Record<string, string>): Part[] {
       { x: 0.375, y: 0.125, z: 0.6875, w: 0.25, h: 0.25, d: 0.125 },
     ]
   }
+  if (n.endsWith('_bed')) {
+    return [
+      { x: 0, y: 0, z: 0, w: 1, h: 0.5625, d: 1 },
+      { x: 0.0625, y: 0.5625, z: 0.0625, w: 0.875, h: 0.0625, d: 0.875 },
+    ]
+  }
+  if (n === 'hopper') {
+    return [
+      { x: 0, y: 0, z: 0, w: 0.25, h: 0.625, d: 0.25 },
+      { x: 0.1875, y: 0.625, z: 0.1875, w: 0.625, h: 0.375, d: 0.625 },
+      { x: 0.3125, y: 0.9375, z: 0.3125, w: 0.375, h: 0.0625, d: 0.375 },
+    ]
+  }
+  if (n === 'chest' || n.endsWith('_chest')) {
+    return [{ x: 0.0625, y: 0, z: 0.0625, w: 0.875, h: 0.875, d: 0.875 }]
+  }
+  if (n === 'lever') {
+    return [
+      { x: 0.3125, y: 0, z: 0.3125, w: 0.375, h: 0.125, d: 0.375 },
+      { x: 0.4375, y: 0.125, z: 0.4375, w: 0.125, h: 0.5, d: 0.125 },
+    ]
+  }
+  if (n === 'lightning_rod') {
+    return [{ x: 0.375, y: 0, z: 0.375, w: 0.25, h: 1, d: 0.25 }]
+  }
+  if (n.endsWith('_wall_sign') || n === 'oak_sign' || n.endsWith('_sign')) {
+    return [{ x: 0, y: 0.375, z: 0.4375, w: 1, h: 0.5, d: 0.125 }]
+  }
   if (n === 'rail' || n.endsWith('_rail') || n.endsWith('_rails')) return thinBox(0, 0.0625)
   if (n === 'ladder' || n === 'chain') return [{ x: 0.4375, y: 0, z: 0.4375, w: 0.125, h: 1, d: 0.125 }]
   return fullPart()
@@ -151,6 +179,8 @@ function isFullCube(name: string, props: Record<string, string>): boolean {
   if (name === 'redstone_wall_torch' || name === 'torch' || name === 'wall_torch') return false
   if (name === 'soul_torch' || name === 'soul_wall_torch' || name === 'repeater' || name === 'comparator') return false
   if (name === 'rail' || name.endsWith('_rail') || name === 'ladder' || name === 'chain') return false
+  if (name.endsWith('_bed') || name === 'hopper' || name === 'chest' || name.endsWith('_chest')) return false
+  if (name === 'lever' || name === 'lightning_rod' || name.endsWith('_sign')) return false
   return shapeParts(name, props).length === 1
 }
 

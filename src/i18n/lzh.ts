@@ -150,7 +150,7 @@ export const lzh = {
     litematicNoMatch: '無合者',
     litematic3DHint: '曳轉 · 輪縮',
     litematicSampled: '方塊繁多，三維之預每 {n} 取一；統計仍全。',
-    litematicNoTextures: '未擇客戶端 jar，今以顏色代之；擇之則自取貼圖。',
+    litematicNoTextures: 'Crystal 自有之遊戲目錄未得客戶端 jar，今以顏色代之；亦可自擇一 jar。',
     litematicTextureJar: '擇貼圖 jar',
     litematicEmpty: '投影已解，然無非空氣之塊；或為空區，或格式未所容。',
     litematicFirstRegion: '多區之投影，今唯預其首區。',

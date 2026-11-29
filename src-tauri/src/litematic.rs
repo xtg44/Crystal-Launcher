@@ -61,6 +61,21 @@ impl Nbt {
     }
 }
 
+fn vec3(value: &Nbt) -> Option<[i32; 3]> {
+    if let Nbt::IntArray(arr) = value {
+        if arr.len() >= 3 {
+            return Some([arr[0], arr[1], arr[2]]);
+        }
+    }
+    if let Nbt::Compound(map) = value {
+        let x = match map.get("x")? { Nbt::Int(v) => *v, _ => return None };
+        let y = match map.get("y")? { Nbt::Int(v) => *v, _ => return None };
+        let z = match map.get("z")? { Nbt::Int(v) => *v, _ => return None };
+        return Some([x, y, z]);
+    }
+    None
+}
+
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -427,17 +442,11 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
             }
             let volume = compound
                 .get("Size")
-                .and_then(|v| v.int_array())
-                .and_then(|arr| {
-                    if arr.len() < 3 {
-                        None
-                    } else {
-                        Some(
-                            (arr[0].abs() as i64)
-                                .saturating_mul(arr[1].abs() as i64)
-                                .saturating_mul(arr[2].abs() as i64),
-                        )
-                    }
+                .and_then(vec3)
+                .map(|arr| {
+                    (arr[0].abs() as i64)
+                        .saturating_mul(arr[1].abs() as i64)
+                        .saturating_mul(arr[2].abs() as i64)
                 })
                 .unwrap_or(0);
             // 多区域结构里，第一个区域可能是空的占位区域；选体积最大的主区域。
@@ -483,10 +492,8 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         palette_entries.into_iter().map(|(_, props)| props).collect();
 
     let mut size = [1i32, 1, 1];
-    if let Some(arr) = region.get("Size").and_then(|v| v.int_array()) {
-        if arr.len() >= 3 {
-            size = [arr[0].abs().max(1), arr[1].abs().max(1), arr[2].abs().max(1)];
-        }
+    if let Some(arr) = region.get("Size").and_then(vec3) {
+        size = [arr[0].abs().max(1), arr[1].abs().max(1), arr[2].abs().max(1)];
     }
     let block_states = region
         .get("BlockStates")
@@ -513,18 +520,25 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         }
     }
 
-    // Full block-name counts, sorted by how much the schematic uses them.
-    let mut blocks: Vec<BlockCount> = counts
-        .iter()
-        .enumerate()
-        .filter(|(_, &count)| count > 0)
-        .map(|(idx, &count)| BlockCount {
-            name: palette[idx]
-                .strip_prefix("minecraft:")
-                .unwrap_or(&palette[idx])
-                .to_string(),
+    // Full block-name counts. Different block states of the same block are
+    // merged so the list reads as "smooth_stone_slab 199", not six rows.
+    let mut by_name: HashMap<String, u64> = HashMap::new();
+    for (idx, &count) in counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let name = palette[idx]
+            .strip_prefix("minecraft:")
+            .unwrap_or(&palette[idx])
+            .to_string();
+        *by_name.entry(name).or_default() += count;
+    }
+    let mut blocks: Vec<BlockCount> = by_name
+        .into_iter()
+        .map(|(name, count)| BlockCount {
+            color: block_color(&name),
+            name,
             count,
-            color: block_color(&palette[idx]),
         })
         .collect();
     blocks.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
@@ -631,6 +645,31 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
 }
 
 
+pub fn find_client_jar(game_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(game_dir.join("versions")).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let jar = path.join(format!(
+            "{}.jar",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+        ));
+        if !jar.is_file() {
+            continue;
+        }
+        let modified = std::fs::metadata(&jar)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, jar));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 fn texture_candidates(name: &str) -> Vec<String> {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
     let mut out = Vec::new();
@@ -640,6 +679,16 @@ fn texture_candidates(name: &str) -> Vec<String> {
         }
     };
     push(n.to_string());
+    // Beds/signs/etc. use a completely different texture family.
+    if let Some(base) = n.strip_suffix("_bed") {
+        push(format!("{base}_wool"));
+    }
+    for suffix in ["_wall_sign", "_hanging_sign", "_sign"] {
+        if let Some(base) = n.strip_suffix(suffix) {
+            push(format!("{base}_planks"));
+            push(base.to_string());
+        }
+    }
     // Stairs/slabs/walls/etc. use their base material texture.
     for suffix in [
         "_stairs", "_slab", "_wall", "_fence", "_fence_gate", "_door", "_trapdoor",
@@ -647,9 +696,37 @@ fn texture_candidates(name: &str) -> Vec<String> {
     ] {
         if let Some(base) = n.strip_suffix(suffix) {
             push(base.to_string());
+            // Brick walls/stairs are named stone_brick but the texture is stone_bricks.
+            let plural = match base {
+                "stone_brick" => Some("stone_bricks"),
+                "brick" => Some("bricks"),
+                "nether_brick" => Some("nether_bricks"),
+                "red_nether_brick" => Some("red_nether_bricks"),
+                "end_stone_brick" => Some("end_stone_bricks"),
+                "deepslate_brick" => Some("deepslate_bricks"),
+                "mud_brick" => Some("mud_bricks"),
+                "tuff_brick" => Some("tuff_bricks"),
+                "resin_brick" => Some("resin_bricks"),
+                _ => None,
+            };
+            if let Some(p) = plural {
+                push(p.to_string());
+            }
             push(format!("{base}_planks"));
             break;
         }
+    }
+    if n.starts_with("oak_") || n.starts_with("spruce_") || n.starts_with("birch_") || n.starts_with("jungle_") || n.starts_with("acacia_") || n.starts_with("dark_oak_") || n.starts_with("mangrove_") || n.starts_with("cherry_") {
+        push(n.to_string());
+    }
+    if n.ends_with("_chest") {
+        push("chest".to_string());
+    }
+    if n == "hopper" {
+        push("hopper_outside".to_string());
+    }
+    if n == "lightning_rod" {
+        push("lightning_rod".to_string());
     }
     if n.ends_with("_block") {
         push(n.trim_end_matches("_block").to_string());

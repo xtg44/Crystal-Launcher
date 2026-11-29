@@ -9773,13 +9773,15 @@ async fn get_block_textures(
     names: Vec<String>,
     jar_path: Option<String>,
 ) -> Result<HashMap<String, litematic::BlockTextures>, String> {
-    let Some(jar_path) = jar_path.filter(|p| !p.trim().is_empty()) else {
+    // 只自动读 Crystal 自己的游戏目录；用户手动指定的 jar 优先。
+    let jar_path = jar_path
+        .filter(|p| !p.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| litematic::find_client_jar(&default_game_dir()));
+    let Some(jar_path) = jar_path else {
         return Ok(HashMap::new());
     };
-    Ok(litematic::load_block_textures(
-        std::path::Path::new(&jar_path),
-        &names,
-    ))
+    Ok(litematic::load_block_textures(&jar_path, &names))
 }
 
 /// 实验室：解析 .litematic，返回元数据与顶层俯视预览。

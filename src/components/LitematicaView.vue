@@ -44,7 +44,7 @@ const filteredBlocks = computed(() => {
 const sampled = computed(() => (info.value ? info.value.voxelStride > 1 : false))
 
 function blockTexture(name: string): string {
-  const set = textures.value[name]
+  const set = textures.value[name] || textures.value[`minecraft:${name}`]
   return set?.side || set?.top || set?.bottom || ''
 }
 
