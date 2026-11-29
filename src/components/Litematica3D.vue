@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import type { BlockTextures } from '../utils/tauri.ts'
+import type { BlockModel, BlockTextures } from '../utils/tauri.ts'
 
 export interface Voxel {
   x: number
@@ -34,6 +34,7 @@ const props = defineProps<{
   palette: string[]
   paletteProperties: Array<Record<string, string>>
   textures: Record<string, BlockTextures>
+  models: Array<BlockModel | null>
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -362,10 +363,62 @@ function addInstancedParts(
   }
 }
 
+function addModel(
+  name: string,
+  list: Voxel[],
+  model: BlockModel,
+  textureSet: BlockTextures | undefined,
+  color: number,
+  sx: number,
+  sz: number,
+) {
+  for (const element of model.elements) {
+    const [fx, fy, fz] = element.from
+    const [tx, ty, tz] = element.to
+    const w = Math.max(0.0001, (tx - fx) / 16)
+    const h = Math.max(0.0001, (ty - fy) / 16)
+    const d = Math.max(0.0001, (tz - fz) / 16)
+    const geometry = new THREE.BoxGeometry(w, h, d)
+    geometries.push(geometry)
+    const faceNames = ['east', 'west', 'up', 'down', 'south', 'north']
+    const mats = faceNames.map((face) => {
+      const url = element.faces[face]?.texture
+      const kind = face === 'up' ? 'top' : face === 'down' ? 'bottom' : 'side'
+      return materialFrom(
+        loadTexture(url || textureSet?.[kind] || textureSet?.side || textureSet?.top || ''),
+        color,
+        blockTint(name, kind),
+      )
+    })
+    materials.push(...mats)
+    const mesh = new THREE.InstancedMesh(geometry, mats, list.length)
+    const matrix = new THREE.Matrix4()
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i]
+      matrix.makeTranslation(
+        v.x - sx / 2 + fx / 16 + w / 2,
+        v.y + fy / 16 + h / 2,
+        v.z - sz / 2 + fz / 16 + d / 2,
+      )
+      mesh.setMatrixAt(i, matrix)
+    }
+    mesh.instanceMatrix.needsUpdate = true
+    objects.push(mesh)
+    scene?.add(mesh)
+  }
+}
+
+function isFullModel(model: BlockModel): boolean {
+  if (model.elements.length !== 1) return false
+  const e = model.elements[0]
+  return e.from[0] === 0 && e.from[1] === 0 && e.from[2] === 0
+    && e.to[0] === 16 && e.to[1] === 16 && e.to[2] === 16
+}
+
 function rebuild() {
   if (!scene || !camera || !controls) return
   clearMeshes()
-  const { voxels, size, palette, paletteProperties, textures: textureMap } = props
+  const { voxels, size, palette, paletteProperties, textures: textureMap, models } = props
   if (!voxels.length) {
     controls.target.set(0, 0, 0)
     camera.position.set(18, 16, 22)
@@ -390,7 +443,12 @@ function rebuild() {
     const propsForBlock = paletteProperties[blockIndex] || {}
     const textureSet = textureMap[blockName]
     const color = list[0].color
-    if (isFullCube(blockName, propsForBlock)) {
+    const model = models[blockIndex] || null
+    if (model && isFullModel(model)) {
+      addMergedCube(blockName, list, occupancy, sx, sz, textureSet, color)
+    } else if (model) {
+      addModel(blockName, list, model, textureSet, color, sx, sz)
+    } else if (isFullCube(blockName, propsForBlock)) {
       addMergedCube(blockName, list, occupancy, sx, sz, textureSet, color)
     } else {
       addInstancedParts(blockName, list, shapeParts(blockName, propsForBlock), textureSet, color, sx, sz)
@@ -459,7 +517,7 @@ function init() {
   tick()
 }
 
-watch(() => [props.voxels, props.palette, props.paletteProperties, props.textures], rebuild, { deep: false })
+watch(() => [props.voxels, props.palette, props.paletteProperties, props.textures, props.models], rebuild, { deep: false })
 onMounted(init)
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)

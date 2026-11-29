@@ -207,6 +207,28 @@ export interface BlockTextures {
   bottom: string
 }
 
+export interface BlockModelFace {
+  texture: string
+}
+
+export interface BlockModelElement {
+  from: [number, number, number]
+  to: [number, number, number]
+  faces: Record<string, BlockModelFace>
+}
+
+export interface BlockModel {
+  elements: BlockModelElement[]
+}
+
+/** 实验室：读取 blockstates / models，得到每个方块状态的元素模型 */
+export async function getBlockModels(
+  states: Array<{ name: string; properties: Record<string, string> }>,
+  jarPath?: string | null,
+): Promise<Array<BlockModel | null>> {
+  return await invoke('get_block_models', { states, jarPath: jarPath || null })
+}
+
 /** 实验室：从用户自己的客户端 jar 读取方块贴图 */
 export async function getBlockTextures(
   names: string[],

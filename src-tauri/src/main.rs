@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod blockmodels;
 mod litematic;
 mod lumi;
 mod music;
@@ -9767,6 +9768,22 @@ fn skin_data_url(path: String) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+/// 实验室：从客户端 jar 读取方块模型（blockstates / models）。
+#[tauri::command]
+async fn get_block_models(
+    states: Vec<blockmodels::BlockStateInput>,
+    jar_path: Option<String>,
+) -> Result<Vec<Option<blockmodels::BlockModel>>, String> {
+    let jar_path = jar_path
+        .filter(|p| !p.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| litematic::find_client_jar(&default_game_dir()));
+    let Some(jar_path) = jar_path else {
+        return Ok(vec![None; states.len()]);
+    };
+    Ok(blockmodels::load_models(&jar_path, &states))
+}
+
 /// 实验室：从用户自己的客户端 jar 读取方块贴图（不随启动器分发）。
 #[tauri::command]
 async fn get_block_textures(
@@ -11084,6 +11101,7 @@ fn main() {
             save_csl_local_skin,
             parse_litematic,
             get_block_textures,
+            get_block_models,
             clear_offline_skin,
             reset_minecraft_skin,
             upload_minecraft_skin,

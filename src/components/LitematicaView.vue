@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
-import { getBlockTextures, parseLitematic, type BlockTextures, type LitematicaPreview } from '../utils/tauri.ts'
+import { getBlockModels, getBlockTextures, parseLitematic, type BlockModel, type BlockTextures, type LitematicaPreview } from '../utils/tauri.ts'
 import Litematica3D from './Litematica3D.vue'
 
 interface RecentFile {
@@ -20,6 +20,7 @@ const error = ref('')
 const search = ref('')
 const recent = ref<RecentFile[]>([])
 const textures = ref<Record<string, BlockTextures>>({})
+const models = ref<Array<BlockModel | null>>([])
 const noTextures = ref(false)
 const textureJar = ref(localStorage.getItem('lumia-lab-texture-jar') || '')
 
@@ -104,12 +105,20 @@ async function loadFile(path: string, rememberFile = true) {
 async function refreshTextures(parsed = info.value) {
   if (!parsed) return
   textures.value = {}
+  models.value = []
   noTextures.value = false
   const names = [...new Set(parsed.palette.filter((name) => !name.split(':').pop()?.endsWith('air')))]
   try {
     textures.value = await getBlockTextures(names, textureJar.value || null)
+    models.value = await getBlockModels(
+      parsed.palette.map((name, i) => ({
+        name,
+        properties: parsed.paletteProperties[i] || {},
+      })),
+      textureJar.value || null,
+    )
   } catch {
-    // 没有可读的 jar 时继续用颜色
+    // 没有可读的 jar 时继续用颜色和简化形状
   }
   noTextures.value = !Object.values(textures.value).some(
     (entry) => entry.side || entry.top || entry.bottom,
@@ -219,7 +228,7 @@ onMounted(() => {
         </aside>
 
         <section class="litematic-viewport">
-          <Litematica3D :voxels="info.voxels" :size="info.size" :palette="info.palette" :palette-properties="info.paletteProperties" :textures="textures" />
+          <Litematica3D :voxels="info.voxels" :size="info.size" :palette="info.palette" :palette-properties="info.paletteProperties" :textures="textures" :models="models" />
           <span class="litematic-hint">{{ t('lab.litematic3DHint') }}</span>
         </section>
       </div>
