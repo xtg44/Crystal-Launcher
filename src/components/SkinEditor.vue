@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
 import ColorPicker from './ColorPicker.vue'
@@ -26,8 +26,11 @@ const color = ref('#3B82C4')
 const alpha = ref(255)
 const showGrid = ref(true)
 const showOuter = ref(true)
-const editMode = ref<'3d' | '2d'>('3d')
+const editMode = ref<'3d' | '2d' | 'face'>('3d')
 const paintLayer = ref<'inner' | 'outer'>('inner')
+const faceRect = ref<{ x: number; y: number; w: number; h: number } | null>(null)
+const faceName = ref('')
+const faceCanvas = ref<HTMLCanvasElement | null>(null)
 const variant = ref<'classic' | 'slim'>(
   localStorage.getItem('lumia-lab-skin-variant') === 'slim' ? 'slim' : 'classic',
 )
@@ -88,6 +91,7 @@ function restore(dataUrl: string) {
     c.clearRect(0, 0, 64, 64)
     c.drawImage(img, 0, 0)
     updatePreview()
+    nextTick(redrawFace)
     scheduleDraft()
   }
   img.src = dataUrl
@@ -232,19 +236,152 @@ function on3DPaintEnd() {
   scheduleDraft()
 }
 
-function onFacePicked(face: string) {
+function onFacePicked(face: string, rect: { x: number; y: number; w: number; h: number }) {
+  faceName.value = face
+  faceRect.value = rect
+  editMode.value = 'face'
   status.value = `${t('lab.skinFaceSelected')}: ${face}`
   tool.value = 'pencil'
+  nextTick(redrawFace)
 }
 
+function redrawFace() {
+  const el = faceCanvas.value
+  const rect = faceRect.value
+  if (!el || !rect || !canvas.value) return
+  el.width = rect.w
+  el.height = rect.h
+  const c = el.getContext('2d')
+  if (!c) return
+  c.clearRect(0, 0, rect.w, rect.h)
+  c.drawImage(canvas.value, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h)
+}
+
+function facePixel(event: PointerEvent): { x: number; y: number } | null {
+  const el = faceCanvas.value
+  const rect = faceRect.value
+  if (!el || !rect) return null
+  const box = el.getBoundingClientRect()
+  const x = Math.floor(((event.clientX - box.left) / box.width) * rect.w)
+  const y = Math.floor(((event.clientY - box.top) / box.height) * rect.h)
+  if (x < 0 || y < 0 || x >= rect.w || y >= rect.h) return null
+  return { x, y }
+}
+
+function drawFacePixel(p: { x: number; y: number }) {
+  const rect = faceRect.value
+  const main = ctx()
+  const face = faceCanvas.value?.getContext('2d')
+  if (!rect || !main || !face) return
+  const colorValue = tool.value === 'eraser' ? null : rgba()
+  if (tool.value === 'eraser') {
+    main.clearRect(rect.x + p.x, rect.y + p.y, 1, 1)
+    face.clearRect(p.x, p.y, 1, 1)
+  } else if (colorValue) {
+    main.fillStyle = colorValue
+    main.fillRect(rect.x + p.x, rect.y + p.y, 1, 1)
+    face.fillStyle = colorValue
+    face.fillRect(p.x, p.y, 1, 1)
+  }
+  schedulePreview()
+  scheduleDraft()
+}
+
+function onFacePointerDown(event: PointerEvent) {
+  const p = facePixel(event)
+  if (!p) return
+  if (tool.value === 'picker') {
+    const pixel = ctx()?.getImageData(faceRect.value!.x + p.x, faceRect.value!.y + p.y, 1, 1).data
+    if (!pixel || pixel[3] === 0) return
+    color.value = '#' + [pixel[0], pixel[1], pixel[2]].map((v) => v.toString(16).padStart(2, '0')).join('')
+    alpha.value = pixel[3]
+    tool.value = 'pencil'
+    return
+  }
+  if (tool.value === 'fill') {
+    fillFace(p)
+    return
+  }
+  pushUndo(snapshot())
+  faceDrawing.value = true
+  faceLast.value = p
+  faceCanvas.value?.setPointerCapture(event.pointerId)
+  drawFacePixel(p)
+}
+
+function onFacePointerMove(event: PointerEvent) {
+  if (!faceDrawing.value) return
+  if ((event.buttons & 1) === 0) { faceDrawing.value = false; return }
+  const p = facePixel(event)
+  if (!p) return
+  const last = faceLast.value
+  if (last) {
+    let x0 = last.x, y0 = last.y
+    const dx = Math.abs(p.x - x0), dy = -Math.abs(p.y - y0)
+    const sx = x0 < p.x ? 1 : -1, sy = y0 < p.y ? 1 : -1
+    let err = dx + dy
+    while (x0 !== p.x || y0 !== p.y) {
+      const e2 = 2 * err
+      if (e2 >= dy) { err += dy; x0 += sx }
+      if (e2 <= dx) { err += dx; y0 += sy }
+      drawFacePixel({ x: x0, y: y0 })
+    }
+  } else {
+    drawFacePixel(p)
+  }
+  faceLast.value = p
+}
+
+function onFacePointerUp(event: PointerEvent) {
+  faceDrawing.value = false
+  faceLast.value = null
+  faceCanvas.value?.releasePointerCapture(event.pointerId)
+}
+
+function fillFace(p: { x: number; y: number }) {
+  const rect = faceRect.value
+  const main = ctx()
+  if (!rect || !main) return
+  const image = main.getImageData(rect.x, rect.y, rect.w, rect.h)
+  const data = image.data
+  const at = (x: number, y: number) => (y * rect.w + x) * 4
+  const start = at(p.x, p.y)
+  const target = [data[start], data[start + 1], data[start + 2], data[start + 3]]
+  const fill = color.value.replace('#', '')
+  const next = [parseInt(fill.slice(0, 2), 16) || 0, parseInt(fill.slice(2, 4), 16) || 0, parseInt(fill.slice(4, 6), 16) || 0, alpha.value]
+  if (target.every((v, i) => v === next[i])) return
+  pushUndo(snapshot())
+  const stack = [p]
+  while (stack.length) {
+    const { x, y } = stack.pop()!
+    if (x < 0 || y < 0 || x >= rect.w || y >= rect.h) continue
+    const i = at(x, y)
+    if (data[i] !== target[0] || data[i + 1] !== target[1] || data[i + 2] !== target[2] || data[i + 3] !== target[3]) continue
+    data[i] = next[0]; data[i + 1] = next[1]; data[i + 2] = next[2]; data[i + 3] = next[3]
+    stack.push({ x: x + 1, y }, { x: x - 1, y }, { x, y: y + 1 }, { x, y: y - 1 })
+  }
+  main.putImageData(image, rect.x, rect.y)
+  redrawFace()
+  schedulePreview()
+  scheduleDraft()
+}
+
+const faceDrawing = ref(false)
+const faceLast = ref<{ x: number; y: number } | null>(null)
+
 function selectTool(next: Tool) {
-  if (next === 'fill') editMode.value = '2d'
+  if (next === 'fill' && !faceRect.value) {
+    status.value = t('lab.skinFillHint')
+  }
   tool.value = next
 }
 
 function setMode(mode: '3d' | '2d') {
   editMode.value = mode
-  if (mode === '3d' && tool.value === 'fill') tool.value = 'pencil'
+  if (mode === '2d') {
+    faceRect.value = null
+    faceName.value = ''
+  }
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -452,6 +589,7 @@ onBeforeUnmount(() => {
       <div class="skin-tools">
         <button :class="{ active: editMode === '3d' }" @click="setMode('3d')">{{ t('lab.skin3D') }}</button>
         <button :class="{ active: editMode === '2d' }" @click="setMode('2d')">{{ t('lab.skinFlat') }}</button>
+        <span v-if="editMode === 'face'" class="skin-face-active">{{ t('lab.skinFaceMode') }}</span>
         <span class="skin-tool-sep"></span>
         <button :class="{ active: tool === 'pencil' }" @click="selectTool('pencil')">{{ t('lab.skinBrush') }}</button>
         <button :class="{ active: tool === 'eraser' }" @click="selectTool('eraser')">{{ t('lab.skinEraser') }}</button>
@@ -524,7 +662,20 @@ onBeforeUnmount(() => {
           <canvas ref="guideCanvas" width="64" height="64" class="skin-guides"></canvas>
           <div v-if="showGrid" class="skin-grid"></div>
         </div>
-        <p class="skin-hint">{{ editMode === '3d' ? t('lab.skin3DHint') : t('lab.skin2DHint') }}</p>
+        <div v-show="editMode === 'face'" class="skin-face-box">
+          <div class="skin-face-frame">
+            <canvas
+              ref="faceCanvas"
+              class="skin-face-canvas"
+              @pointerdown="onFacePointerDown"
+              @pointermove="onFacePointerMove"
+              @pointerup="onFacePointerUp"
+              @pointercancel="onFacePointerUp"
+            ></canvas>
+          </div>
+          <p class="skin-meta">{{ faceName }} · {{ faceRect?.w }} × {{ faceRect?.h }}</p>
+        </div>
+        <p class="skin-hint">{{ editMode === '3d' ? t('lab.skin3DHint') : editMode === 'face' ? t('lab.skinFaceHint') : t('lab.skin2DHint') }}</p>
         <p v-if="status" class="skin-status">{{ status }}</p>
       </section>
 
@@ -687,6 +838,44 @@ onBeforeUnmount(() => {
   height: 18px;
   margin: 0 4px;
   background: var(--border-color);
+}
+
+.skin-face-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.skin-face-frame {
+  width: min(100%, 420px);
+  aspect-ratio: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+.skin-face-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  image-rendering: pixelated;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.skin-face-active {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--accent-color);
+  color: var(--accent-text-color);
+  font-size: 10px;
 }
 
 .skin-canvas-box {

@@ -30,7 +30,7 @@ const emit = defineEmits<{
   (e: 'paint', x: number, y: number): void
   (e: 'paint-start'): void
   (e: 'paint-end'): void
-  (e: 'picked', face: string): void
+  (e: 'picked', face: string, rect: { x: number; y: number; w: number; h: number }): void
 }>()
 
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -98,6 +98,38 @@ function hitFromEvent(event: PointerEvent) {
   return valid.find((h) => layerOf(h.object) === props.layer) || valid[0]
 }
 
+function faceRect(hit: any): { x: number; y: number; w: number; h: number } {
+  const geometry = hit.object.geometry
+  const uv = geometry?.attributes?.uv
+  const index = geometry?.index
+  if (!uv) return { x: 0, y: 0, w: 8, h: 8 }
+  const triangleStart = (hit.faceIndex ?? 0) * 3
+  let start = triangleStart
+  let count = 3
+  const groups = geometry.groups || []
+  for (const group of groups) {
+    if (triangleStart >= group.start && triangleStart < group.start + group.count) {
+      start = group.start
+      count = group.count
+      break
+    }
+  }
+  let minU = 1, maxU = 0, minV = 1, maxV = 0
+  const total = index ? Math.min(index.count, start + count) : start + count
+  for (let i = start; i < total; i++) {
+    const vertex = index ? index.getX(i) : i
+    const u = uv.getX(vertex)
+    const v = uv.getY(vertex)
+    minU = Math.min(minU, u); maxU = Math.max(maxU, u)
+    minV = Math.min(minV, v); maxV = Math.max(maxV, v)
+  }
+  const x = Math.max(0, Math.min(63, Math.round(minU * 64)))
+  const y = Math.max(0, Math.min(63, Math.round((1 - maxV) * 64)))
+  const w = Math.max(1, Math.min(64 - x, Math.round((maxU - minU) * 64)))
+  const h = Math.max(1, Math.min(64 - y, Math.round((maxV - minV) * 64)))
+  return { x, y, w, h }
+}
+
 function onPointerDown(event: PointerEvent) {
   if ((!props.paintMode && !props.faceMode) || event.button !== 0) return
   const hit = hitFromEvent(event)
@@ -132,7 +164,7 @@ function onPointerDown(event: PointerEvent) {
       const s = normal.x * x + normal.y * y + normal.z * z
       if (s > score) { score = s; best = name }
     }
-    emit('picked', best)
+    emit('picked', best, faceRect(hit))
     return
   }
   painting = true
