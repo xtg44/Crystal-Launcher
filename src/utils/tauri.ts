@@ -208,8 +208,11 @@ export interface BlockTextures {
 }
 
 /** 实验室：从用户自己的客户端 jar 读取方块贴图 */
-export async function getBlockTextures(names: string[]): Promise<Record<string, BlockTextures>> {
-  return await invoke('get_block_textures', { names })
+export async function getBlockTextures(
+  names: string[],
+  jarPath?: string | null,
+): Promise<Record<string, BlockTextures>> {
+  return await invoke('get_block_textures', { names, jarPath: jarPath || null })
 }
 
 /** 实验室：解析 .litematic 顶层结构和俯视预览 */

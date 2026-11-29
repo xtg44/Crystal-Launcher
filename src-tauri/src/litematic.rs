@@ -418,18 +418,35 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         .map(clean_text)
         .unwrap_or_default();
 
-    let mut chosen: Option<(&String, &HashMap<String, Nbt>)> = None;
+    let mut chosen: Option<(&String, &HashMap<String, Nbt>, i64)> = None;
     if let Some(regions) = regions {
         for (region_name, value) in regions {
-            if let Some(compound) = value.compound() {
-                if compound.contains_key("BlockStates") && compound.contains_key("BlockStatePalette") {
-                    chosen = Some((region_name, compound));
-                    break;
-                }
+            let Some(compound) = value.compound() else { continue };
+            if !compound.contains_key("BlockStates") || !compound.contains_key("BlockStatePalette") {
+                continue;
+            }
+            let volume = compound
+                .get("Size")
+                .and_then(|v| v.int_array())
+                .and_then(|arr| {
+                    if arr.len() < 3 {
+                        None
+                    } else {
+                        Some(
+                            (arr[0].abs() as i64)
+                                .saturating_mul(arr[1].abs() as i64)
+                                .saturating_mul(arr[2].abs() as i64),
+                        )
+                    }
+                })
+                .unwrap_or(0);
+            // 多区域结构里，第一个区域可能是空的占位区域；选体积最大的主区域。
+            if chosen.as_ref().map(|(_, _, best)| volume > *best).unwrap_or(true) {
+                chosen = Some((region_name, compound, volume));
             }
         }
     }
-    let Some((region_name, region)) = chosen else {
+    let Some((region_name, region, _)) = chosen else {
         return Err("投影里没有可读取的区域（缺少 BlockStates / BlockStatePalette）".to_string());
     };
     let _ = region_name;
@@ -614,32 +631,6 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
 }
 
 
-fn find_client_jar(game_dir: &Path) -> Option<PathBuf> {
-    let versions = game_dir.join("versions");
-    let entries = std::fs::read_dir(versions).ok()?;
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let jar = path.join(format!(
-            "{}.jar",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("")
-        ));
-        if !jar.is_file() {
-            continue;
-        }
-        let modified = std::fs::metadata(&jar)
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-            best = Some((modified, jar));
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
 fn texture_candidates(name: &str) -> Vec<String> {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
     let mut out = Vec::new();
@@ -758,10 +749,6 @@ fn resolve_parts(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
 
 enum TextureSource {
     Jar(zip::ZipArchive<std::fs::File>),
-    Assets {
-        objects: PathBuf,
-        index: HashMap<String, String>,
-    },
 }
 
 fn png_data_url(bytes: &[u8]) -> String {
@@ -784,71 +771,15 @@ fn read_png_from_zip(zip: &mut zip::ZipArchive<std::fs::File>, texture: &str) ->
     None
 }
 
-fn find_asset_index(assets: &Path) -> Option<(PathBuf, HashMap<String, String>)> {
-    let indexes = assets.join("indexes");
-    let entries = std::fs::read_dir(&indexes).ok()?;
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("json") {
-            continue;
-        }
-        let modified = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-            best = Some((modified, path));
-        }
-    }
-    let (_, path) = best?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let objects = value.get("objects")?.as_object()?;
-    let mut map = HashMap::new();
-    for (key, value) in objects {
-        if let Some(hash) = value.get("hash").and_then(|v| v.as_str()) {
-            map.insert(key.clone(), hash.to_string());
-        }
-    }
-    Some((assets.join("objects"), map))
-}
-
-fn read_png_from_assets(objects: &Path, index: &HashMap<String, String>, texture: &str) -> Option<String> {
-    for dir in ["minecraft/textures/block", "minecraft/textures/blocks"] {
-        let key = format!("{}/{}.png", dir, texture);
-        let Some(hash) = index.get(&key) else {
-            continue;
-        };
-        if hash.len() < 2 {
-            continue;
-        }
-        let path = objects.join(&hash[0..2]).join(hash);
-        if let Ok(bytes) = std::fs::read(path) {
-            if !bytes.is_empty() {
-                return Some(png_data_url(&bytes));
-            }
-        }
-    }
-    None
-}
 
 /// Reads vanilla block textures from the user's own installed client jar.
 /// Missing textures are returned empty and the renderer falls back to colors.
-pub fn load_block_textures(game_dir: &Path, names: &[String]) -> HashMap<String, BlockTextures> {
+pub fn load_block_textures(jar_path: &Path, names: &[String]) -> HashMap<String, BlockTextures> {
     let mut out = HashMap::new();
-    let mut source = if let Some(jar_path) = find_client_jar(game_dir) {
-        std::fs::File::open(&jar_path)
-            .ok()
-            .and_then(|file| zip::ZipArchive::new(file).ok())
-            .map(TextureSource::Jar)
-    } else {
-        None
-    };
-    if source.is_none() {
-        source = find_asset_index(&game_dir.join("assets")).map(|(objects, index)| {
-            TextureSource::Assets { objects, index }
-        });
-    }
+    let mut source = std::fs::File::open(jar_path)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+        .map(TextureSource::Jar);
     let Some(source) = source.as_mut() else {
         return out;
     };
@@ -861,9 +792,6 @@ pub fn load_block_textures(game_dir: &Path, names: &[String]) -> HashMap<String,
                     .entry(texture.clone())
                     .or_insert_with(|| match source {
                         TextureSource::Jar(zip) => read_png_from_zip(zip, texture),
-                        TextureSource::Assets { objects, index } => {
-                            read_png_from_assets(objects, index, texture)
-                        }
                     });
                 if let Some(url) = entry {
                     return url.clone();

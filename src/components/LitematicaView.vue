@@ -21,6 +21,7 @@ const search = ref('')
 const recent = ref<RecentFile[]>([])
 const textures = ref<Record<string, BlockTextures>>({})
 const noTextures = ref(false)
+const textureJar = ref(localStorage.getItem('lumia-lab-texture-jar') || '')
 
 const LAST_KEY = 'lumia-lab-litematic-last'
 const RECENT_KEY = 'lumia-lab-litematic-recent'
@@ -42,13 +43,9 @@ const filteredBlocks = computed(() => {
 
 const sampled = computed(() => (info.value ? info.value.voxelStride > 1 : false))
 
-function toCss(value: number): string {
-  const v = value >>> 0
-  const a = (v >>> 24) & 255
-  const r = (v >>> 16) & 255
-  const g = (v >>> 8) & 255
-  const b = v & 255
-  return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
+function blockTexture(name: string): string {
+  const set = textures.value[name]
+  return set?.side || set?.top || set?.bottom || ''
 }
 
 function percentage(count: number): string {
@@ -87,15 +84,7 @@ async function loadFile(path: string, rememberFile = true) {
     info.value = parsed
     textures.value = {}
     noTextures.value = false
-    const names = [...new Set(parsed.palette.filter((name) => !name.split(':').pop()?.endsWith('air')))]
-    try {
-      textures.value = await getBlockTextures(names)
-    } catch {
-      // 没有客户端 jar / 资源文件时继续用颜色回退
-    }
-    noTextures.value = !Object.values(textures.value).some(
-      (entry) => entry.side || entry.top || entry.bottom,
-    )
+    await refreshTextures(parsed)
     if (rememberFile) {
       remember({
         path,
@@ -109,6 +98,37 @@ async function loadFile(path: string, rememberFile = true) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
     loading.value = false
+  }
+}
+
+async function refreshTextures(parsed = info.value) {
+  if (!parsed) return
+  textures.value = {}
+  noTextures.value = false
+  const names = [...new Set(parsed.palette.filter((name) => !name.split(':').pop()?.endsWith('air')))]
+  try {
+    textures.value = await getBlockTextures(names, textureJar.value || null)
+  } catch {
+    // 没有可读的 jar 时继续用颜色
+  }
+  noTextures.value = !Object.values(textures.value).some(
+    (entry) => entry.side || entry.top || entry.bottom,
+  )
+}
+
+async function pickTextureJar() {
+  try {
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Minecraft client jar', extensions: ['jar'] }],
+    })
+    if (!picked || Array.isArray(picked)) return
+    textureJar.value = picked
+    localStorage.setItem('lumia-lab-texture-jar', picked)
+    await refreshTextures()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -145,6 +165,9 @@ onMounted(() => {
     <div class="litematic-toolbar">
       <button class="litematic-btn" :disabled="loading" @click="pickFile">
         {{ loading ? t('lab.litematicLoading') : t('lab.openLitematic') }}
+      </button>
+      <button class="litematic-jar-btn" :title="textureJar || t('lab.litematicTextureJar')" @click="pickTextureJar">
+        {{ t('lab.litematicTextureJar') }}
       </button>
       <select v-if="recent.length" class="litematic-recent" @change="onRecentChange">
         <option value="">{{ t('lab.litematicRecent') }}</option>
@@ -183,7 +206,11 @@ onMounted(() => {
           <div class="litematic-block-list">
             <div v-if="!filteredBlocks.length" class="litematic-block-empty">{{ t('lab.litematicNoMatch') }}</div>
             <div v-for="block in filteredBlocks" :key="block.name" class="litematic-block-row">
-              <span class="litematic-swatch" :style="{ background: toCss(block.color) }"></span>
+              <span
+                class="litematic-swatch"
+                :class="{ 'litematic-swatch-empty': !blockTexture(block.name) }"
+                :style="blockTexture(block.name) ? { backgroundImage: `url(${blockTexture(block.name)})` } : undefined"
+              ></span>
               <span class="litematic-block-name" :title="block.name">{{ block.name }}</span>
               <span class="litematic-block-count">{{ block.count.toLocaleString() }}</span>
               <span class="litematic-block-percent">{{ percentage(block.count) }}</span>
@@ -197,6 +224,7 @@ onMounted(() => {
         </section>
       </div>
 
+      <p v-if="info.blockCount === 0" class="litematic-note">{{ t('lab.litematicEmpty') }}</p>
       <p v-if="noTextures" class="litematic-note">{{ t('lab.litematicNoTextures') }}</p>
       <p v-if="sampled" class="litematic-note">
         {{ t('lab.litematicSampled', { n: info.voxelStride }) }}
@@ -239,6 +267,20 @@ onMounted(() => {
 
 .litematic-btn:disabled { opacity: 0.55; cursor: default; }
 .litematic-btn:active { transform: scale(0.98); }
+
+.litematic-jar-btn {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--input-bg);
+  color: var(--label-color);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.litematic-jar-btn:hover { color: var(--text-color); border-color: var(--accent-color); }
 
 .litematic-recent {
   height: 32px;
@@ -403,8 +445,12 @@ onMounted(() => {
   width: 10px;
   height: 10px;
   border-radius: 2px;
+  background-size: cover;
+  image-rendering: pixelated;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
 }
+
+.litematic-swatch-empty { background: transparent; box-shadow: none; }
 
 .litematic-block-name {
   min-width: 0;

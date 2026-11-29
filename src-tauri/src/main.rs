@@ -9770,11 +9770,16 @@ fn skin_data_url(path: String) -> Result<String, String> {
 /// 实验室：从用户自己的客户端 jar 读取方块贴图（不随启动器分发）。
 #[tauri::command]
 async fn get_block_textures(
-    app_handle: tauri::AppHandle,
     names: Vec<String>,
+    jar_path: Option<String>,
 ) -> Result<HashMap<String, litematic::BlockTextures>, String> {
-    let game_dir = get_game_dir(&app_handle).await;
-    Ok(litematic::load_block_textures(&game_dir, &names))
+    let Some(jar_path) = jar_path.filter(|p| !p.trim().is_empty()) else {
+        return Ok(HashMap::new());
+    };
+    Ok(litematic::load_block_textures(
+        std::path::Path::new(&jar_path),
+        &names,
+    ))
 }
 
 /// 实验室：解析 .litematic，返回元数据与顶层俯视预览。
