@@ -70,16 +70,16 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  background: var(--button-bg, #2d2d44);
-  color: var(--text-color, #fff);
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+  background: var(--button-bg);
+  color: var(--text-color);
   font-size: 13px;
   cursor: pointer;
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 .app-select-trigger:hover {
-  border-color: rgba(255, 255, 255, 0.25);
+  border-color: var(--accent-color);
 }
 .app-select-value {
   overflow: hidden;
@@ -87,7 +87,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   white-space: nowrap;
 }
 .app-select-caret {
-  color: var(--text-color, #fff);
+  color: var(--text-color);
   opacity: 0.55;
   flex-shrink: 0;
   transition: transform 0.2s ease;
@@ -117,7 +117,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-color, #fff);
+  color: var(--text-color);
   font-size: 13px;
   cursor: pointer;
 }
@@ -125,7 +125,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   background: var(--button-bg);
 }
 .app-select-option.selected {
-  color: var(--accent-color, #6fa8ff);
+  color: var(--accent-color);
 }
 .select-drop-enter-active,
 .select-drop-leave-active {

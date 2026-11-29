@@ -117,6 +117,9 @@ pub struct AppConfig {
     /// AI 提供商标识（deepseek / openai / anthropic / ... / custom）
     #[serde(default = "default_ai_provider")]
     pub ai_provider: String,
+    /// 是否启用深度思考（目前 DeepSeek 原生支持；其他提供商忽略）
+    #[serde(default = "default_true")]
+    pub ai_thinking: bool,
     /// 上次看到的版本（用于展示更新日志）
     #[serde(default = "default_last_seen_version")]
     pub last_seen_version: String,
@@ -177,7 +180,7 @@ fn default_sidebar_visible() -> HashMap<String, bool> {
 }
 
 fn default_ai_model() -> String {
-    "deepseek-chat".to_string()
+    "deepseek-flash".to_string()
 }
 
 fn default_ai_provider() -> String {
@@ -201,8 +204,9 @@ impl Default for AppConfig {
             ai_enabled: false,
             ai_base_url: "https://api.deepseek.com".to_string(),
             ai_api_key: String::new(),
-            ai_model: "deepseek-chat".to_string(),
+            ai_model: "deepseek-flash".to_string(),
             ai_provider: "deepseek".to_string(),
+            ai_thinking: true,
             last_seen_version: String::new(),
             auto_update: true,
             auto_download_update: false,
@@ -1072,9 +1076,10 @@ async fn download_game(
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .default_headers(default_headers)
         .connect_timeout(std::time::Duration::from_secs(10))
-        // 整个请求（含重定向、响应头）30 秒总超时，避免源不响应时无限挂起
-        .timeout(std::time::Duration::from_secs(30))
-        .pool_max_idle_per_host(20)
+        // 总超时放宽到 15 分钟：既不会像原来的 30 秒那样把大文件/加载器依赖截断，
+        // 也不至于元数据源挂起时永远不返回。传输过程另有 45s 无数据超时。
+        .timeout(std::time::Duration::from_secs(900))
+        .pool_max_idle_per_host(48)
         .pool_idle_timeout(std::time::Duration::from_secs(30))
         .tcp_nodelay(true)
         .no_gzip()
@@ -1826,12 +1831,12 @@ async fn download_with_mirrors(
             .replace("https://piston-data.mojang.com", mirror)
             .replace("https://piston-meta.mojang.com", mirror)
             .replace("https://launchermeta.mojang.com", mirror)
-            .replace("https://libraries.minecraft.net", "https://mirror.nju.edu.cn/bmclapi")
+            .replace("https://libraries.minecraft.net", &format!("{}/maven", mirror))
             .replace("https://resources.download.minecraft.net", &format!("{}/assets", mirror))
             .replace("https://client-download.mojang.com", &format!("{}/client", mirror))
-            .replace("https://maven.fabricmc.net", "https://mirror.nju.edu.cn/bmclapi")
-            .replace("https://maven.minecraftforge.net", "https://mirror.nju.edu.cn/bmclapi")
-            .replace("https://files.minecraftforge.net", "https://mirror.nju.edu.cn/bmclapi")
+            .replace("https://maven.fabricmc.net", &format!("{}/maven", mirror))
+            .replace("https://maven.minecraftforge.net", &format!("{}/maven", mirror))
+            .replace("https://files.minecraftforge.net", &format!("{}/maven", mirror))
             // NeoForge maven 带 /releases 或 /snapshots 仓库段：镜像端对应 /maven 路径
             .replace("https://maven.neoforged.net/releases", &format!("{}/maven", mirror))
             .replace("https://maven.neoforged.net/snapshots", &format!("{}/maven", mirror))
@@ -1841,16 +1846,31 @@ async fn download_with_mirrors(
         }
     }
 
-    // 官方原始 URL 放最前面，镜像放后面兜底
-    let mut sources: Vec<String> = vec![url.to_string()];
-    for m in mirror_urls {
-        if !sources.contains(&m) {
-            sources.push(m);
+    // maven / libraries 这类加载器依赖优先走 BMCLAPI（国内明显更快），
+    // 游戏客户端与资源文件仍保持官方优先，镜像兜底。
+    let prefer_mirror = url.contains("maven")
+        || url.contains("libraries.minecraft.net")
+        || url.contains("files.minecraftforge.net");
+    let mut sources: Vec<String> = Vec::new();
+    if prefer_mirror {
+        for m in mirror_urls {
+            if !sources.contains(&m) {
+                sources.push(m);
+            }
+        }
+        if !sources.contains(&url.to_string()) {
+            sources.push(url.to_string());
+        }
+    } else {
+        sources.push(url.to_string());
+        for m in mirror_urls {
+            if !sources.contains(&m) {
+                sources.push(m);
+            }
         }
     }
 
-    let total_sources = sources.len();
-    for (source_idx, source_url) in sources.iter().enumerate() {
+    for source_url in &sources {
         if cancel_flag.load(Ordering::SeqCst) {
             return Err("下载已取消".to_string());
         }
@@ -1863,8 +1883,8 @@ async fn download_with_mirrors(
                 sleep(Duration::from_millis(200)).await;
             }
 
-            let source_tag = if source_idx == 0 { "原始" } else { "镜像" };
-            // send 加 25 秒超时（client 总超时 30 秒），防止源不响应时无限挂起
+            let source_tag = if source_url == url { "原始" } else { "镜像" };
+            // send 加 25 秒超时，防止源不响应时无限挂起；大文件传输本身不设总超时
             let response = match tokio::time::timeout(Duration::from_secs(25), client.get(source_url).send()).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(e)) => {
@@ -2175,7 +2195,7 @@ async fn install_fabric_loader(
     if !lib_list.is_empty() {
         let total_libs = lib_list.len();
         let lib_done = Arc::new(AtomicUsize::new(0));
-        let lib_sem = Arc::new(Semaphore::new(16));
+        let lib_sem = Arc::new(Semaphore::new(24));
         let mut lib_tasks = JoinSet::new();
         // 收集失败的库，下载完成后统一重试
         let lib_failures: Arc<Mutex<Vec<(String, PathBuf)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2469,20 +2489,26 @@ async fn predownload_installer_libs(
 
     let libs = j["libraries"].as_array().cloned().unwrap_or_default();
     let total = libs.len();
-    let mut done = 0usize;
+    let done = Arc::new(AtomicUsize::new(0));
+    let failures: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sem = Arc::new(Semaphore::new(16));
+    let mirrors = vec!["https://bmclapi2.bangbang93.com"];
+    let loader_label = loader_name.to_string();
+    let mut tasks = JoinSet::new();
+
     for lib in &libs {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("下载已取消".to_string());
-        }
         let artifact = &lib["downloads"]["artifact"];
         let path = match artifact["path"].as_str() {
-            Some(p) => p,
-            None => continue, // 无 artifact（如只有 name 的依赖）交给安装器处理
+            Some(p) => p.to_string(),
+            None => continue,
         };
-        let sha1 = artifact["sha1"].as_str().map(String::from);
-        let url = artifact["url"].as_str().unwrap_or("");
+        let sha1 = artifact["sha1"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let url = artifact["url"].as_str().unwrap_or("").to_string();
+        let dest = game_dir.join("libraries").join(&path);
 
-        let dest = game_dir.join("libraries").join(path);
         if dest.exists() {
             if let Ok(content) = fs::read(&dest) {
                 let valid = match &sha1 {
@@ -2490,7 +2516,7 @@ async fn predownload_installer_libs(
                     None => true,
                 };
                 if valid {
-                    done += 1;
+                    done.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             }
@@ -2498,18 +2524,60 @@ async fn predownload_installer_libs(
         if url.is_empty() {
             continue;
         }
-        download_mod_file(client, url, &dest, sha1.as_deref(), None, None)
-            .await
-            .map_err(|e| format!("预下载 {} 依赖库 {} 失败: {}", loader_name, path, e))?;
-        done += 1;
-        if total > 0 {
-            let _ = window.emit("download-progress", json!({
-                "stage": format!("下载 {} 依赖库 ({}/{})", loader_name, done, total),
-                "progress": 96
-            }));
-        }
+
+        let client = client.clone();
+        let window = window.clone();
+        let cancel_flag = cancel_flag.clone();
+        let mirrors = mirrors.clone();
+        let sem = sem.clone();
+        let done = done.clone();
+        let failures = failures.clone();
+        let loader_label = loader_label.clone();
+        tasks.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            if cancel_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            let result = download_with_mirrors(
+                &client,
+                &url,
+                &dest,
+                sha1.as_deref(),
+                &mirrors,
+                &window,
+                &cancel_flag,
+                None,
+            )
+            .await;
+            if let Err(e) = result {
+                failures.lock().await.push(format!("{}: {}", path, e));
+            }
+            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if total > 0 {
+                let _ = window.emit("download-progress", json!({
+                    "stage": format!("下载 {} 依赖库 ({}/{})", loader_label, finished, total),
+                    "progress": 96
+                }));
+            }
+        });
     }
-    dl_log(&format!("{} 依赖库预下载完成 ({}/{})", loader_name, done, total));
+
+    while let Some(_res) = tasks.join_next().await {}
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("下载已取消".to_string());
+    }
+    let failed = failures.lock().await.clone();
+    if failed.is_empty() {
+        dl_log(&format!("{} 依赖库预下载完成", loader_name));
+    } else {
+        // 预下载是加速手段，个别库失败交给安装器自己重试，不阻断安装
+        dl_log(&format!(
+            "{} 依赖库预下载有 {} 个失败，交给安装器继续：{}",
+            loader_name,
+            failed.len(),
+            failed.iter().take(3).cloned().collect::<Vec<_>>().join("；")
+        ));
+    }
     Ok(())
 }
 
@@ -3324,6 +3392,163 @@ async fn search_modrinth_mods(
     crystal_core::net::search_modrinth_mods(client, query, loader, mc_version, offset, limit).await
 }
 
+#[tauri::command]
+async fn search_modpacks(
+    app_handle: tauri::AppHandle,
+    query: String,
+    loader: String,
+    mc_version: String,
+    source: String,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<ModSearchResult>, String> {
+    let client = modrinth_client()?;
+    match source.as_str() {
+        "curseforge" => {
+            search_curseforge_modpacks(&app_handle, &client, query, loader, mc_version, offset, limit).await
+        }
+        _ => search_modrinth_modpacks(&client, query, loader, mc_version, offset, limit).await,
+    }
+}
+
+/// 搜索 Modrinth 整合包（project_type:modpack）
+async fn search_modrinth_modpacks(
+    client: &reqwest::Client,
+    query: String,
+    loader: String,
+    mc_version: String,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<ModSearchResult>, String> {
+    let mut facets: Vec<Vec<String>> = vec![vec!["project_type:modpack".to_string()]];
+    if !loader.is_empty() {
+        facets.push(vec![format!("categories:{}", loader)]);
+    }
+    if !mc_version.is_empty() {
+        facets.push(vec![format!("versions:{}", mc_version)]);
+    }
+    let facets_json = serde_json::to_string(&facets).unwrap_or_default();
+    let url = format!(
+        "https://api.modrinth.com/v2/search?query={}&facets={}&index=downloads&offset={}&limit={}",
+        url_encode(&query),
+        url_encode(&facets_json),
+        offset,
+        limit.min(100).max(1)
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Modrinth 搜索请求失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Modrinth 搜索失败: HTTP {}", resp.status()));
+    }
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析搜索结果失败: {}", e))?;
+
+    let mut results = Vec::new();
+    if let Some(hits) = json["hits"].as_array() {
+        for hit in hits {
+            let loaders: Vec<String> = hit["categories"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .filter(|s| ["fabric", "forge", "neoforge", "quilt"].contains(&s.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let game_versions: Vec<String> = hit["versions"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            results.push(ModSearchResult {
+                id: hit["project_id"].as_str().unwrap_or("").to_string(),
+                name: hit["title"].as_str().unwrap_or("").to_string(),
+                summary: hit["description"].as_str().unwrap_or("").to_string(),
+                icon_url: hit["icon_url"].as_str().unwrap_or("").to_string(),
+                source: "modrinth".to_string(),
+                loaders,
+                game_versions,
+                downloads: hit["downloads"].as_u64().unwrap_or(0),
+                updated_at: hit["date_modified"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// 搜索 CurseForge 整合包（classId=4471）
+async fn search_curseforge_modpacks(
+    app_handle: &tauri::AppHandle,
+    client: &reqwest::Client,
+    query: String,
+    loader: String,
+    mc_version: String,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<ModSearchResult>, String> {
+    let mut path = format!(
+        "mods/search?gameId=432&classId=4471&sortField=6&sortOrder=desc&pageSize={}",
+        limit.min(50).max(1)
+    );
+    if !query.trim().is_empty() {
+        path.push_str(&format!("&searchFilter={}", url_encode(query.trim())));
+    }
+    if !loader.is_empty() {
+        let lt = curseforge_loader_type(&loader);
+        if lt > 0 {
+            path.push_str(&format!("&modLoaderType={}", lt));
+        }
+    }
+    if !mc_version.is_empty() {
+        path.push_str(&format!("&gameVersion={}", url_encode(&mc_version)));
+    }
+    if offset > 0 {
+        path.push_str(&format!("&index={}", offset));
+    }
+    let json = curseforge_request(app_handle, client, &path, None).await?;
+    let mut results = Vec::new();
+    if let Some(data) = json["data"].as_array() {
+        for m in data {
+            let mut game_versions: Vec<String> = Vec::new();
+            if let Some(files) = m["latestFiles"].as_array() {
+                for f in files {
+                    if let Some(gvs) = f["gameVersions"].as_array() {
+                        for gv in gvs {
+                            if let Some(s) = gv.as_str() {
+                                let s = s.to_string();
+                                if !game_versions.contains(&s) {
+                                    game_versions.push(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let icon_url = m["logo"]["thumbnailUrl"]
+                .as_str()
+                .or_else(|| m["logo"]["url"].as_str())
+                .unwrap_or("")
+                .to_string();
+            results.push(ModSearchResult {
+                id: m["id"].as_u64().map(|v| v.to_string()).unwrap_or_default(),
+                name: m["name"].as_str().unwrap_or("").to_string(),
+                summary: m["summary"].as_str().unwrap_or("").to_string(),
+                icon_url,
+                source: "curseforge".to_string(),
+                loaders: Vec::new(),
+                game_versions,
+                downloads: m["downloadCount"].as_u64().unwrap_or(0),
+                updated_at: m["dateModified"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok(results)
+}
+
 /// CurseForge 模组加载器类型 ID（api.curseforge.com 文档）
 fn curseforge_loader_type(loader: &str) -> u32 {
     match loader {
@@ -3463,19 +3688,9 @@ async fn search_curseforge_mods(
 }
 
 /// 流式下载模组文件并校验大小 + SHA1
-async fn download_mod_file(
-    client: &reqwest::Client,
-    url: &str,
-    dest: &Path,
-    expected_sha1: Option<&str>,
-    expected_size: Option<u64>,
-    timeout: Option<u64>,
-) -> Result<(), String> {
-    // 关键：模组下载客户端与"游戏文件下载"（一直正常）保持完全一致的网络特征：
-    // 浏览器 UA + 禁用压缩（Accept-Encoding: identity）+ HTTP/1.1 + 无代理。
-    // 某些网络中间设备会按客户端特征区别处理大文件流量，特征不一致正是模组
-    // 下载被篡改而游戏下载正常的原因。
-    let mut builder = reqwest::Client::builder()
+/// 每个下载线程池单独构建；真正复用时按版本号隔离，避免不同版本互相抢连接/限流。
+fn build_download_client() -> reqwest::Client {
+    reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .default_headers({
             let mut h = reqwest::header::HeaderMap::new();
@@ -3486,19 +3701,65 @@ async fn download_mod_file(
             h
         })
         .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(1800))
         .no_gzip()
         .no_brotli()
         .no_deflate()
         .no_proxy()
-        .http1_only();
-    if let Some(t) = timeout {
-        builder = builder.timeout(Duration::from_secs(t));
-    }
-    let download_client = builder
+        .http1_only()
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
         .build()
-        .map_err(|e| format!("创建下载客户端失败: {}", e))?;
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
 
-    let resp = download_client
+/// 按版本隔离的下载客户端池：同一个版本复用同一组连接，不同版本互不共享。
+fn version_download_client(version: &str) -> reqwest::Client {
+    static POOLS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    let pools = POOLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = pools.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(version.to_string())
+        .or_insert_with(build_download_client)
+        .clone()
+}
+
+/// 下载单个模组/整合包文件。
+/// - 已存在且校验通过的直接跳过（整合包重试时只补失败文件）
+/// - 先写 .part，校验通过再改名，避免中断留下半个文件
+/// - 60 秒无数据即判超时，防止某个 CDN 卡住整个安装
+async fn download_mod_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    expected_size: Option<u64>,
+    timeout: Option<u64>,
+) -> Result<(), String> {
+    // 已存在：能校验就校验，校验通过直接跳过
+    if dest.exists() {
+        let valid = match (expected_sha1, expected_size) {
+            (Some(sha1), _) => fs::read(dest)
+                .map(|b| sha1_hex(&b).eq_ignore_ascii_case(sha1))
+                .unwrap_or(false),
+            (None, Some(size)) => fs::metadata(dest)
+                .map(|m| m.len() == size)
+                .unwrap_or(false),
+            (None, None) => false,
+        };
+        if valid {
+            return Ok(());
+        }
+        let _ = fs::remove_file(dest);
+    }
+
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let resp = client
         .get(url)
         .send()
         .await
@@ -3507,50 +3768,79 @@ async fn download_mod_file(
         return Err(format!("下载模组文件失败 [{}]: HTTP {}", url, resp.status()));
     }
 
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
-    let mut file = fs::File::create(dest).map_err(|e| format!("创建模组文件失败: {}", e))?;
+    let file_name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("mod");
+    let tmp_path = dest.with_file_name(format!(".{}.part", file_name));
+    let _ = fs::remove_file(&tmp_path);
+    let mut file = fs::File::create(&tmp_path).map_err(|e| format!("创建临时文件失败: {}", e))?;
+    let expected_total = resp.content_length().unwrap_or(0);
     let mut stream = resp.bytes_stream();
     let mut hasher = sha1::Sha1::new();
     let mut total_bytes: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("下载模组数据失败 [{}]: {}", url, e))?;
-        total_bytes += chunk.len() as u64;
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|e| format!("写入模组文件失败: {}", e))?;
+    let idle_timeout = Duration::from_secs(60);
+    // 默认 30 分钟总上限，避免某个源以极慢速度一直挂着
+    let total_timeout = timeout.unwrap_or(1800);
+    let deadline = Instant::now() + Duration::from_secs(total_timeout);
+
+    loop {
+        if Instant::now() >= deadline {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("下载超时（超过 {} 秒）[{}]", total_timeout, url));
+        }
+        match tokio::time::timeout(idle_timeout, stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                total_bytes += chunk.len() as u64;
+                hasher.update(&chunk);
+                if let Err(e) = file.write_all(&chunk) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(format!("写入模组文件失败: {}", e));
+                }
+            }
+            Ok(Some(Err(e))) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("下载模组数据失败 [{}]: {}", url, e));
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("下载超时（60 秒无数据）[{}]", url));
+            }
+        }
     }
     file.flush().map_err(|e| e.to_string())?;
-    let _ = client; // 保持接口兼容，下载使用独立客户端
+    drop(file);
 
-    // 大小校验：字节数不符说明下载被截断/篡改，直接判定失败换下一个源
+    if expected_total > 0 && total_bytes != expected_total {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "文件不完整（预期 {} 字节，实际 {} 字节）[{}]",
+            expected_total, total_bytes, url
+        ));
+    }
     if let Some(size) = expected_size {
         if total_bytes != size {
-            let bad_path = dest.with_extension("jar.bad");
-            let _ = fs::rename(dest, &bad_path);
+            let _ = fs::remove_file(&tmp_path);
             return Err(format!(
-                "模组文件大小不符（预期 {} 字节，实际 {} 字节）[{}]，坏文件保留在 {:?}",
-                size, total_bytes, url, bad_path
+                "模组文件大小不符（预期 {} 字节，实际 {} 字节）[{}]",
+                size, total_bytes, url
+            ));
+        }
+    }
+    if let Some(sha1) = expected_sha1 {
+        let actual = hex::encode(hasher.finalize());
+        if !actual.eq_ignore_ascii_case(sha1) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "模组文件 SHA1 校验失败（预期 {}，实际 {}）[{}]",
+                sha1, actual, url
             ));
         }
     }
 
-    if let Some(sha1) = expected_sha1 {
-        // finalize() 返回的就是 20 字节 SHA1，直接转 hex 即可。
-        // 注意不能复用 sha1_hex()（它会对输入再算一次 SHA1，造成双重哈希）。
-        let actual = hex::encode(hasher.finalize());
-        if !actual.eq_ignore_ascii_case(sha1) {
-            let bad_path = dest.with_extension("jar.bad");
-            let _ = fs::rename(dest, &bad_path);
-            return Err(format!(
-                "模组文件 SHA1 校验失败（预期 {}，实际 {}）[{}]，坏文件保留在 {:?}",
-                sha1, actual, url, bad_path
-            ));
-        }
+    let _ = fs::remove_file(dest);
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("保存模组文件失败: {}", e));
     }
-    // 校验通过：清理可能残留的历史坏文件
-    let _ = fs::remove_file(dest.with_extension("jar.bad"));
     Ok(())
 }
 
@@ -3728,23 +4018,33 @@ async fn download_mod_with_fallback(
     sha1_opt: Option<&str>,
     size_opt: Option<u64>,
 ) -> Result<(), String> {
-    let max_attempts = sources.len();
-    let mut attempts = 0usize;
-    loop {
-        let src = &sources[attempts];
-        attempts += 1;
-        dl_log(&format!("模组下载尝试 {}/{}: {}", attempts, max_attempts, src));
-        match download_mod_file(client, src, dest, sha1_opt, size_opt, None).await {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                dl_log(&format!("模组下载源失败: {}", e));
-                if attempts >= max_attempts {
-                    return Err(e);
+    if sources.is_empty() {
+        return Err("没有可用的下载地址".to_string());
+    }
+    let mut last_err = String::new();
+    // 两轮：第一轮按源顺序，第二轮给临时失败/截断的源一次重试机会
+    for round in 0..2 {
+        for (idx, src) in sources.iter().enumerate() {
+            dl_log(&format!(
+                "模组下载尝试 {}/{} (第 {} 轮): {}",
+                idx + 1,
+                sources.len(),
+                round + 1,
+                src
+            ));
+            match download_mod_file(client, src, dest, sha1_opt, size_opt, None).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    dl_log(&format!("模组下载源失败: {}", e));
+                    last_err = e;
                 }
-                sleep(Duration::from_millis(800)).await;
             }
         }
+        if round == 0 {
+            sleep(Duration::from_millis(500)).await;
+        }
     }
+    Err(last_err)
 }
 
 /// 递归安装模组依赖（visited 防环；目标文件已存在则跳过视为已装）。
@@ -3752,6 +4052,7 @@ async fn download_mod_with_fallback(
 async fn install_mod_dependencies(
     app_handle: &tauri::AppHandle,
     client: &reqwest::Client,
+    download_client: &reqwest::Client,
     game_dir: &Path,
     version_name: &str,
     loader: &str,
@@ -3785,7 +4086,7 @@ async fn install_mod_dependencies(
             } else {
                 Some(resolved.sha1.as_str())
             };
-            if let Err(e) = download_mod_with_fallback(client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await {
+            if let Err(e) = download_mod_with_fallback(download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await {
                 dl_log(&format!("依赖模组 {} 下载失败，跳过: {}", resolved.file_name, e));
             } else {
                 installed.push(resolved.file_name.clone());
@@ -3952,6 +4253,7 @@ async fn install_mod(
     };
 
     let client = modrinth_client()?;
+    let download_client = version_download_client(&version_name);
 
     // 2. 解析主模组的适配文件（无适配版本 -> 后端报错；前端已用 check_mod_support 先拦截）
     let resolved = resolve_mod_files(
@@ -3975,7 +4277,7 @@ async fn install_mod(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&client, &resolved.download_sources, &dest, sha1_opt, resolved.size)
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size)
         .await?;
 
     // 4. 顺带安装 required 依赖（递归，防环；已有文件跳过）
@@ -3987,6 +4289,7 @@ async fn install_mod(
         match install_mod_dependencies(
             &app_handle,
             &client,
+            &download_client,
             &game_dir,
             &version_name,
             &loader_param,
@@ -4009,7 +4312,259 @@ async fn install_mod(
     })
 }
 
-// ========== 3.10b 资源包下载（原版即可用，无 loader 维度） ==========
+// ========== 3.10a 模组详情 / 版本列表 ==========
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModGalleryImage {
+    url: String,
+    title: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModDetailResult {
+    id: String,
+    name: String,
+    summary: String,
+    description: String,
+    icon_url: String,
+    author: String,
+    source: String,
+    downloads: u64,
+    updated_at: String,
+    gallery: Vec<ModGalleryImage>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModVersionResult {
+    id: String,
+    version_number: String,
+    game_versions: Vec<String>,
+    loaders: Vec<String>,
+    published_at: String,
+    file_name: String,
+}
+
+/// 获取模组详情（简介 + 图片库 + 作者）。Modrinth / CurseForge 两套解析。
+#[tauri::command]
+async fn get_mod_detail(
+    app_handle: tauri::AppHandle,
+    project_id: String,
+    source: String,
+) -> Result<ModDetailResult, String> {
+    let client = modrinth_client()?;
+
+    if source == "curseforge" {
+        let path = format!("mods/{}", url_encode(&project_id));
+        let json = curseforge_request(&app_handle, &client, &path, None).await?;
+        let d = &json["data"];
+        let gallery: Vec<ModGalleryImage> = d["screenshots"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| {
+                        let url = s["url"].as_str().unwrap_or("").to_string();
+                        if url.is_empty() {
+                            None
+                        } else {
+                            Some(ModGalleryImage {
+                                url,
+                                title: s["title"].as_str().unwrap_or("").to_string(),
+                            })
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(ModDetailResult {
+            id: project_id,
+            name: d["name"].as_str().unwrap_or("").to_string(),
+            summary: d["summary"].as_str().unwrap_or("").to_string(),
+            description: d["summary"].as_str().unwrap_or("").to_string(),
+            icon_url: d["logo"]["url"].as_str().unwrap_or("").to_string(),
+            author: d["authors"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|a| a["name"].as_str())
+                .unwrap_or("")
+                .to_string(),
+            source: "curseforge".to_string(),
+            downloads: d["downloadCount"].as_u64().unwrap_or(0),
+            updated_at: d["dateModified"].as_str().unwrap_or("").to_string(),
+            gallery,
+        });
+    }
+
+    // Modrinth：GET /v2/project/{id}
+    let url = format!(
+        "https://api.modrinth.com/v2/project/{}",
+        url_encode(&project_id)
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Modrinth 详情请求失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Modrinth 详情失败: HTTP {}", resp.status()));
+    }
+    let d: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Modrinth 详情失败: {}", e))?;
+
+    let gallery: Vec<ModGalleryImage> = d["gallery"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| {
+                    let url = g["url"].as_str().unwrap_or("");
+                    if url.is_empty() {
+                        None
+                    } else {
+                        Some(ModGalleryImage {
+                            url: url.to_string(),
+                            title: g["title"].as_str().unwrap_or("").to_string(),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // 作者：从 team 查询（best-effort，失败返回空）
+    let mut author = String::new();
+    if let Some(team_id) = d["team"].as_str() {
+        let team_url = format!(
+            "https://api.modrinth.com/v2/team/{}",
+            url_encode(&team_id.to_string())
+        );
+        if let Ok(team_resp) = client.get(team_url).send().await {
+            if team_resp.status().is_success() {
+                if let Ok(members) = team_resp.json::<serde_json::Value>().await {
+                    if let Some(member) = members
+                        .as_array()
+                        .and_then(|a| a.iter().find(|m| m["role"].as_str() == Some("Owner")))
+                        .or_else(|| members.as_array().and_then(|a| a.first()))
+                    {
+                        author = member["user"]["username"].as_str().unwrap_or("").to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(ModDetailResult {
+        id: project_id,
+        name: d["title"].as_str().unwrap_or("").to_string(),
+        summary: d["tagline"].as_str().unwrap_or("").to_string(),
+        description: d["description"].as_str().unwrap_or("").to_string(),
+        icon_url: d["icon_url"].as_str().unwrap_or("").to_string(),
+        author,
+        source: "modrinth".to_string(),
+        downloads: d["downloads"].as_u64().unwrap_or(0),
+        updated_at: d["updated"].as_str().unwrap_or("").to_string(),
+        gallery,
+    })
+}
+
+/// 获取模组全部版本列表（用于详情页逐个下载）。Modrinth / CurseForge 两套解析。
+#[tauri::command]
+async fn get_mod_versions(
+    app_handle: tauri::AppHandle,
+    project_id: String,
+    source: String,
+) -> Result<Vec<ModVersionResult>, String> {
+    let client = modrinth_client()?;
+
+    if source == "curseforge" {
+        let path = format!(
+            "mods/{}/files?pageSize=50",
+            url_encode(&project_id)
+        );
+        let json = curseforge_request(&app_handle, &client, &path, None).await?;
+        let mut out = Vec::new();
+        if let Some(files) = json["data"].as_array() {
+            for f in files {
+                let game_versions: Vec<String> = f["gameVersions"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let loaders: Vec<String> = f["modLoaders"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                out.push(ModVersionResult {
+                    id: f["id"].as_u64().unwrap_or(0).to_string(),
+                    version_number: f["displayName"].as_str().unwrap_or("").to_string(),
+                    game_versions,
+                    loaders: loaders
+                        .into_iter()
+                        .filter(|l| l.starts_with("forge") || l.starts_with("fabric") || l.starts_with("neoforge") || l.starts_with("quilt"))
+                        .collect(),
+                    published_at: f["fileDate"].as_str().unwrap_or("").to_string(),
+                    file_name: f["fileName"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+        return Ok(out);
+    }
+
+    // Modrinth：GET /v2/project/{id}/version
+    let url = format!(
+        "https://api.modrinth.com/v2/project/{}/version",
+        url_encode(&project_id)
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Modrinth 版本列表请求失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Modrinth 版本列表失败: HTTP {}", resp.status()));
+    }
+    let arr: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Modrinth 版本列表失败: {}", e))?;
+
+    let out: Vec<ModVersionResult> = arr
+        .as_array()
+        .map(|versions| {
+            versions
+                .iter()
+                .map(|v| {
+                    let game_versions: Vec<String> = v["game_versions"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let loaders: Vec<String> = v["loaders"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let file_name = v["files"]
+                        .as_array()
+                        .and_then(|files| files.first())
+                        .and_then(|f| f["filename"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    ModVersionResult {
+                        id: v["id"].as_str().unwrap_or("").to_string(),
+                        version_number: v["version_number"].as_str().unwrap_or("").to_string(),
+                        game_versions,
+                        loaders,
+                        published_at: v["date_published"].as_str().unwrap_or("").to_string(),
+                        file_name,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(out)
+}
 
 /// 搜索资源包：Modrinth project_type=resourcepack，按 MC 版本过滤（资源包不依赖加载器）
 #[tauri::command]
@@ -4162,6 +4717,7 @@ async fn install_resource_pack(
     }
 
     let client = modrinth_client()?;
+    let download_client = version_download_client(&version_name);
 
     // 解析适配文件（无 loader 维度）
     let resolved = resolve_resource_pack_files(&client, &project_id, &version_name).await?;
@@ -4174,7 +4730,7 @@ async fn install_resource_pack(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
 
     Ok(ModInstallResult {
         file_name: resolved.file_name.clone(),
@@ -4338,6 +4894,7 @@ async fn install_shader_pack(
     }
 
     let client = modrinth_client()?;
+    let download_client = version_download_client(&version_name);
 
     // 解析适配文件（无 loader 维度）
     let resolved = resolve_shader_pack_files(&client, &project_id, &version_name).await?;
@@ -4350,7 +4907,7 @@ async fn install_shader_pack(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
 
     Ok(ModInstallResult {
         file_name: resolved.file_name.clone(),
@@ -4849,15 +5406,24 @@ async fn resolve_loader_version(
 ) -> Result<String, String> {
     match loader {
         "fabric" => {
-            let url = format!("https://meta.fabricmc.net/v2/versions/loader/{}", mc_version);
-            let json: serde_json::Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
-                .map_err(|e| e.to_string())?;
+            let urls = vec![
+                format!("https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/loader/{}", mc_version),
+                format!("https://meta.fabricmc.net/v2/versions/loader/{}", mc_version),
+            ];
+            let mut json_opt: Option<serde_json::Value> = None;
+            for url in &urls {
+                match client.get(url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(v) = resp.json::<serde_json::Value>().await {
+                            json_opt = Some(v);
+                            break;
+                        }
+                    }
+                    Ok(resp) => eprintln!("Fabric 版本列表 HTTP {}: {}", resp.status(), url),
+                    Err(e) => eprintln!("Fabric 版本列表请求失败: {} - {}", url, e),
+                }
+            }
+            let json = json_opt.ok_or("无法获取 Fabric Loader 版本列表")?;
             let versions: Vec<String> = json
                 .as_array()
                 .map(|a| {
@@ -4870,15 +5436,24 @@ async fn resolve_loader_version(
                 .ok_or_else(|| format!("未找到匹配的 Fabric Loader 版本: {}", spec))
         }
         "quilt" => {
-            let url = format!("https://meta.quiltmc.org/v3/versions/loader/{}", mc_version);
-            let json: serde_json::Value = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
-                .map_err(|e| e.to_string())?;
+            let urls = vec![
+                format!("https://bmclapi2.bangbang93.com/quilt-meta/v3/versions/loader/{}", mc_version),
+                format!("https://meta.quiltmc.org/v3/versions/loader/{}", mc_version),
+            ];
+            let mut json_opt: Option<serde_json::Value> = None;
+            for url in &urls {
+                match client.get(url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(v) = resp.json::<serde_json::Value>().await {
+                            json_opt = Some(v);
+                            break;
+                        }
+                    }
+                    Ok(resp) => eprintln!("Quilt 版本列表 HTTP {}: {}", resp.status(), url),
+                    Err(e) => eprintln!("Quilt 版本列表请求失败: {} - {}", url, e),
+                }
+            }
+            let json = json_opt.ok_or("无法获取 Quilt Loader 版本列表")?;
             let versions: Vec<String> = json
                 .as_array()
                 .map(|a| {
@@ -4891,15 +5466,29 @@ async fn resolve_loader_version(
                 .ok_or_else(|| format!("未找到匹配的 Quilt Loader 版本: {}", spec))
         }
         "forge" => {
-            let url = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml";
-            let xml = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .text()
-                .await
-                .map_err(|e| e.to_string())?;
+            let urls = vec![
+                "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.xml".to_string(),
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml".to_string(),
+                "https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml".to_string(),
+            ];
+            let mut xml = String::new();
+            for url in &urls {
+                match client.get(url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(text) = resp.text().await {
+                            if !text.trim().is_empty() {
+                                xml = text;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(resp) => eprintln!("Forge 版本列表 HTTP {}: {}", resp.status(), url),
+                    Err(e) => eprintln!("Forge 版本列表请求失败: {} - {}", url, e),
+                }
+            }
+            if xml.is_empty() {
+                return Err("无法获取 Forge 版本列表".to_string());
+            }
             let mut builds: Vec<String> = Vec::new();
             for line in xml.lines() {
                 if line.contains(&format!("<version>{}", mc_version)) {
@@ -4916,15 +5505,28 @@ async fn resolve_loader_version(
             Ok(format!("{}-{}", mc_version, build))
         }
         "neoforge" => {
-            let url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
-            let xml = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .text()
-                .await
-                .map_err(|e| e.to_string())?;
+            let urls = vec![
+                "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml".to_string(),
+                "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml".to_string(),
+            ];
+            let mut xml = String::new();
+            for url in &urls {
+                match client.get(url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(text) = resp.text().await {
+                            if !text.trim().is_empty() {
+                                xml = text;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(resp) => eprintln!("NeoForge 版本列表 HTTP {}: {}", resp.status(), url),
+                    Err(e) => eprintln!("NeoForge 版本列表请求失败: {} - {}", url, e),
+                }
+            }
+            if xml.is_empty() {
+                return Err("无法获取 NeoForge 版本列表".to_string());
+            }
             let mut versions: Vec<String> = Vec::new();
             for line in xml.lines() {
                 if line.contains("<version>") {
@@ -4971,10 +5573,157 @@ fn extract_zip_dir(
     Ok(())
 }
 
+/// 整合包内单个待下载文件
+struct PackDownloadTask {
+    label: String,
+    dest: PathBuf,
+    sources: Vec<String>,
+    sha1: Option<String>,
+    size: Option<u64>,
+}
+
+/// 并发下载整合包内的模组文件（默认 6 路）。
+/// 单个文件失败不会中断整个安装；返回失败列表，由调用方决定提示/重试。
+async fn download_pack_tasks(
+    client: &reqwest::Client,
+    window: &Window,
+    tasks: Vec<PackDownloadTask>,
+) -> Vec<(String, String)> {
+    let total = tasks.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let done = Arc::new(AtomicUsize::new(0));
+    let failures: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let _ = window.emit("download-progress", json!({
+        "stage": format!("下载整合包文件 (0/{})", total),
+        "progress": 90
+    }));
+
+    let stream = futures_util::stream::iter(tasks.into_iter().map(|task| {
+        let client = client.clone();
+        let window = window.clone();
+        let done = done.clone();
+        let failures = failures.clone();
+        async move {
+            let result = download_mod_with_fallback(
+                &client,
+                &task.sources,
+                &task.dest,
+                task.sha1.as_deref(),
+                task.size,
+            )
+            .await;
+            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Err(e) = result {
+                failures.lock().await.push((task.label, e));
+            }
+            let _ = window.emit("download-progress", json!({
+                "stage": format!("下载整合包文件 ({}/{})", finished, total),
+                "progress": 90 + ((finished as f64 / total as f64) * 9.0).round() as u64
+            }));
+        }
+    }));
+
+    stream.buffer_unordered(16).collect::<Vec<_>>().await;
+    let result = failures.lock().await.clone();
+    result
+}
+
 /// 识别整合包（拖入后前端先调用此命令显示信息）
 #[tauri::command]
 async fn inspect_modpack(path: String) -> Result<ModpackInfo, String> {
     parse_modpack_index(&path)
+}
+
+/// 下载在线整合包到本地临时目录，返回本地路径；随后交给现有 ModpackInstallModal 解析安装。
+#[tauri::command]
+async fn download_modpack_file(
+    app_handle: tauri::AppHandle,
+    project_id: String,
+    source: String,
+    version_id: String,
+    file_name: String,
+) -> Result<String, String> {
+    let client = modrinth_client()?;
+    let download_client = version_download_client(&format!("modpack:{}", project_id));
+
+    let (url, sha1, size, remote_name) = if source == "curseforge" {
+        let path = format!(
+            "mods/{}/files/{}/download-url",
+            url_encode(&project_id),
+            url_encode(&version_id)
+        );
+        let json = curseforge_request(&app_handle, &client, &path, None).await?;
+        let url = json["data"]
+            .as_str()
+            .ok_or("CurseForge 没有返回整合包下载地址")?
+            .to_string();
+        (url, None, None, file_name.clone())
+    } else {
+        let url = format!(
+            "https://api.modrinth.com/v2/version/{}",
+            url_encode(&version_id)
+        );
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("获取整合包版本信息失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("获取整合包版本信息失败: HTTP {}", resp.status()));
+        }
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("解析整合包版本信息失败: {}", e))?;
+        let files = json["files"].as_array().ok_or("整合包版本没有文件")?;
+        let file = files
+            .iter()
+            .find(|f| f["primary"].as_bool() == Some(true))
+            .or_else(|| files.first())
+            .ok_or("整合包版本没有文件")?;
+        let url = file["url"].as_str().ok_or("整合包文件缺少下载地址")?.to_string();
+        let name = file["filename"].as_str().unwrap_or(&file_name).to_string();
+        let sha1 = file["hashes"]["sha1"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let size = file["size"].as_u64().filter(|n| *n > 0);
+        (url, sha1, size, name)
+    };
+
+    let base_name = Path::new(&remote_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("modpack.zip")
+        .to_string();
+    let safe_name = if base_name.ends_with(".mrpack") || base_name.ends_with(".zip") {
+        base_name
+    } else {
+        format!("{}.zip", base_name)
+    };
+
+    let dir = app_data_dir().join("temp").join("modpacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建整合包临时目录失败: {}", e))?;
+    let dest = dir.join(format!("{}-{}", project_id, safe_name));
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+
+    download_mod_file(
+        &download_client,
+        &url,
+        &dest,
+        sha1.as_deref(),
+        size,
+        Some(600),
+    )
+    .await
+    .map_err(|e| format!("下载整合包失败: {}", e))?;
+
+    Ok(dest.to_string_lossy().to_string())
 }
 
 /// 安装整合包：安装游戏版本+加载器 → 下载模组文件 → 解压覆盖文件
@@ -4993,6 +5742,7 @@ async fn install_modpack(
     }
 
     let client = modrinth_client()?;
+    let download_client = version_download_client(&info.mc_version);
 
     // 1. 安装游戏版本 + 加载器（复用 download_game，包含进度事件）
     let loader_version = if info.loader.is_empty() {
@@ -5028,42 +5778,57 @@ async fn install_modpack(
         let j: serde_json::Value =
             serde_json::from_str(&index_text).map_err(|e| format!("解析整合包索引失败: {}", e))?;
         let files = j["files"].as_array().cloned().unwrap_or_default();
-        let n = files.len();
-        for (i, f) in files.iter().enumerate() {
-            let rel = f["path"].as_str().ok_or("文件缺少 path 字段")?;
-            let sha1 = f["hashes"]["sha1"].as_str().map(String::from);
-            let dest = version_dir.join(rel);
-            let downloads = f["downloads"].as_array().cloned().unwrap_or_default();
+        let mut tasks: Vec<PackDownloadTask> = Vec::new();
+        let mut failed_labels: Vec<(String, String)> = Vec::new();
+        for f in files.iter() {
+            let rel = f["path"].as_str().unwrap_or("").to_string();
+            if rel.is_empty() {
+                continue;
+            }
+            let downloads: Vec<String> = f["downloads"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|u| u.as_str().map(String::from))
+                        .filter(|u| !u.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             if downloads.is_empty() {
-                return Err(format!("模组文件 {} 缺少下载地址", rel));
+                failed_labels.push((rel, "缺少下载地址".to_string()));
+                continue;
             }
-            let mut last_err: Option<String> = None;
-            for url in downloads {
-                let u = url.as_str().unwrap_or("");
-                if u.is_empty() {
-                    continue;
-                }
-                match download_mod_file(&client, u, &dest, sha1.as_deref(), None, None).await {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                }
-            }
-            if let Some(e) = last_err {
-                return Err(format!("下载模组文件 {} 失败: {}", rel, e));
-            }
-            if n > 0 {
-                let _ = window.emit("download-progress", json!({
-                    "stage": format!("下载整合包模组 ({}/{})", i + 1, n),
-                    "progress": 100
-                }));
-            }
+            let sha1 = f["hashes"]["sha1"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let size = f["fileSize"].as_u64().filter(|n| *n > 0);
+            let dest = version_dir.join(&rel);
+            tasks.push(PackDownloadTask {
+                label: rel,
+                dest,
+                sources: downloads,
+                sha1,
+                size,
+            });
         }
+        let mut failures = download_pack_tasks(&download_client, &window, tasks).await;
+        failures.append(&mut failed_labels);
         // 3. 解压 overrides
-        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 100 }));
+        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 99 }));
         extract_zip_dir(&mut archive, "overrides", &version_dir)?;
+        if !failures.is_empty() {
+            let names: Vec<String> = failures
+                .iter()
+                .take(5)
+                .map(|(label, err)| format!("{}（{}）", label, truncate_str(err, 120)))
+                .collect();
+            return Err(format!(
+                "整合包已安装，但有 {} 个文件下载失败：{}。已下载的文件会保留，重新导入整合包会只补失败的文件。",
+                failures.len(),
+                names.join("；")
+            ));
+        }
     } else {
         // CurseForge：批量查询文件下载地址
         let manifest_text = read_pack_file(&mut archive, "manifest.json")
@@ -5086,8 +5851,9 @@ async fn install_modpack(
         .await
         .map_err(|e| format!("查询整合包文件失败: {}", e))?;
         let files = data["data"].as_array().cloned().unwrap_or_default();
-        let n = files.len();
-        for (i, f) in files.iter().enumerate() {
+        let mut tasks: Vec<PackDownloadTask> = Vec::new();
+        let mut failed_labels: Vec<(String, String)> = Vec::new();
+        for f in files.iter() {
             let file_name = f["fileName"].as_str().unwrap_or("").to_string();
             if file_name.is_empty() {
                 continue;
@@ -5098,45 +5864,56 @@ async fn install_modpack(
                 .and_then(|h| h["value"].as_str().map(String::from));
             let official = f["downloadUrl"].as_str().unwrap_or("").to_string();
             let mut sources: Vec<String> = Vec::new();
-            if official.is_empty() {
-                let file_id = f["id"].as_u64().unwrap_or(0);
-                let id_str = file_id.to_string();
-                let (first4, rest) = if id_str.len() > 4 {
-                    (&id_str[..4], id_str[4..].trim_start_matches('0'))
-                } else {
-                    (id_str.as_str(), "0")
-                };
-                let rest = if rest.is_empty() { "0" } else { rest };
-                let edge = format!("https://edge.forgecdn.net/files/{}/{}/{}", first4, rest, file_name);
-                sources.push(edge);
-            } else {
+            if !official.is_empty() {
                 sources.push(official);
             }
-            let dest = version_dir.join("mods").join(&file_name);
-            let mut last_err: Option<String> = None;
-            for src in &sources {
-                match download_mod_file(&client, src, &dest, sha1.as_deref(), None, None).await {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
+            // ForgeCDN 有多个边缘域名；官方地址失败时依次兜底
+            let file_id = f["id"].as_u64().unwrap_or(0);
+            let id_str = file_id.to_string();
+            let (first4, rest) = if id_str.len() > 4 {
+                (&id_str[..4], id_str[4..].trim_start_matches('0'))
+            } else {
+                (id_str.as_str(), "0")
+            };
+            let rest = if rest.is_empty() { "0" } else { rest };
+            for host in ["edge.forgecdn.net", "mediafilez.forgecdn.net", "mediafiles.forgecdn.net"] {
+                let url = format!("https://{}/files/{}/{}/{}", host, first4, rest, file_name);
+                if !sources.contains(&url) {
+                    sources.push(url);
                 }
             }
-            if let Some(e) = last_err {
-                return Err(format!("下载模组文件 {} 失败: {}", file_name, e));
+            if sources.is_empty() {
+                failed_labels.push((file_name, "缺少下载地址".to_string()));
+                continue;
             }
-            if n > 0 {
-                let _ = window.emit("download-progress", json!({
-                    "stage": format!("下载整合包模组 ({}/{})", i + 1, n),
-                    "progress": 100
-                }));
-            }
+            let size = f["fileLength"].as_u64().filter(|n| *n > 0);
+            let dest = version_dir.join("mods").join(&file_name);
+            tasks.push(PackDownloadTask {
+                label: file_name,
+                dest,
+                sources,
+                sha1,
+                size,
+            });
         }
+        let mut failures = download_pack_tasks(&download_client, &window, tasks).await;
+        failures.append(&mut failed_labels);
         // 3. 解压 overrides（manifest.json 可指定目录名，默认 overrides）
         let override_dir = j["overrides"].as_str().unwrap_or("overrides");
-        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 100 }));
+        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 99 }));
         extract_zip_dir(&mut archive, override_dir, &version_dir)?;
+        if !failures.is_empty() {
+            let names: Vec<String> = failures
+                .iter()
+                .take(5)
+                .map(|(label, err)| format!("{}（{}）", label, truncate_str(err, 120)))
+                .collect();
+            return Err(format!(
+                "整合包已安装，但有 {} 个文件下载失败：{}。已下载的文件会保留，重新导入整合包会只补失败的文件。",
+                failures.len(),
+                names.join("；")
+            ));
+        }
     }
 
     // 4. 同名冲突处理：用户指定了自定义版本名时，安装完成后把版本目录改名
@@ -5667,12 +6444,12 @@ async fn terracotta_ensure_binary(game_dir: &Path) -> Result<PathBuf, String> {
     ];
 
     let tmp_gz = bin_dir.join(&file_name);
-    let client = modrinth_client()?;
+    let download_client = version_download_client("terracotta");
     let mut last_err: Option<String> = None;
     for url in &download_urls {
         dl_log(&format!("陶瓦联机组件下载源 {}: {}", download_urls.iter().position(|u| u == url).unwrap_or(0) + 1, url));
         // 单源 240s 总超时：避免某个源卡死整个下载（GitHub 直连经常长时间无响应）
-        match download_mod_file(&client, url, &tmp_gz, None, None, Some(240)).await {
+        match download_mod_file(&download_client, url, &tmp_gz, None, None, Some(240)).await {
             Ok(()) => {
                 last_err = None;
                 break;
@@ -6294,6 +7071,8 @@ struct AiChatMessage {
 #[serde(rename_all = "camelCase")]
 struct AiChatResult {
     reply: String,
+    /// 思考模式下模型输出的推理内容（前端折叠展示；无思考时为空）
+    reasoning: String,
     /// 是否注入了 Wiki 参考资料（只有此时前端才需要标注来源）
     used_wiki: bool,
     /// 本次请求的 token 用量（来自 API 响应的 usage 字段）
@@ -6517,9 +7296,18 @@ fn ai_system_prompt() -> String {
     )
 }
 
-/// 单次调用 OpenAI 兼容接口，返回（回复, 工具调用, 用量）
-/// 流式调用 OpenAI 兼容接口（SSE），通过 tauri 事件推送内容/推理/状态。
-/// 分块空闲 60s 超时（不再整段 90s 超时导致中途中断）。
+/// 单次流式调用的结果。
+struct AiStreamOutcome {
+    content: String,
+    reasoning: String,
+    tool_calls: Vec<AiToolCall>,
+    usage: AiUsage,
+    /// stop / length / tool_calls / insufficient_system_resource / aborted / content_filter
+    finish_reason: Option<String>,
+}
+
+/// 流式调用 OpenAI 兼容接口（SSE），通过 tauri 事件推送内容 / 推理 / 工具状态。
+/// 分块空闲 120s 超时；结束原因交给上层判断（资源不足可自动重试）。
 async fn ai_call_api_streaming(
     client: &reqwest::Client,
     url: &str,
@@ -6527,9 +7315,10 @@ async fn ai_call_api_streaming(
     model: &str,
     full: &[serde_json::Value],
     tools: &serde_json::Value,
+    thinking: Option<bool>,
     app_handle: &tauri::AppHandle,
-) -> Result<(String, Vec<AiToolCall>, AiUsage), String> {
-    let body = serde_json::json!({
+) -> Result<AiStreamOutcome, String> {
+    let mut body = serde_json::json!({
         "model": model,
         "messages": full,
         "tools": tools,
@@ -6538,6 +7327,17 @@ async fn ai_call_api_streaming(
         "stream": true,
         "stream_options": { "include_usage": true },
     });
+    // DeepSeek（2026 API）用 thinking 显式开关思考模式；不传时服务端默认开启，
+    // 这里显式传递，避免不同模型版本默认值不一致。其他提供商不发送该字段。
+    if let Some(enabled) = thinking {
+        body["thinking"] = serde_json::json!({
+            "type": if enabled { "enabled" } else { "disabled" }
+        });
+        if enabled {
+            body["reasoning_effort"] = serde_json::json!("high");
+        }
+    }
+
     let resp = client
         .post(url)
         .header("Authorization", format!("Bearer {}", api_key))
@@ -6558,11 +7358,12 @@ async fn ai_call_api_streaming(
     let mut reasoning = String::new();
     let mut usage = AiUsage::default();
     let mut tool_calls: std::collections::BTreeMap<usize, AiToolCall> = std::collections::BTreeMap::new();
+    let mut finish_reason: Option<String> = None;
     let mut done = false;
 
     while !done {
-        // 分块空闲超时：60s 无新数据视为异常
-        let chunk = tokio::time::timeout(Duration::from_secs(60), stream.next())
+        // 分块空闲超时：思考模式下首字可能较慢，放宽到 120s
+        let chunk = tokio::time::timeout(Duration::from_secs(120), stream.next())
             .await
             .map_err(|_| "AI 响应超时（长时间无输出）".to_string())?;
         let chunk = match chunk {
@@ -6584,12 +7385,24 @@ async fn ai_call_api_streaming(
                 break;
             }
             let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            // 服务端流内错误（限流、内容过滤、资源不足等）以前会被当成空响应静默结束
+            if let Some(err) = v.get("error") {
+                let msg = err["message"].as_str().unwrap_or_else(|| {
+                    err.as_str().unwrap_or("未知错误")
+                });
+                return Err(format!("AI 服务返回错误: {}", truncate_str(msg, 300)));
+            }
             if v["usage"].is_object() {
                 usage.prompt_tokens = v["usage"]["prompt_tokens"].as_u64().unwrap_or(usage.prompt_tokens);
                 usage.completion_tokens = v["usage"]["completion_tokens"].as_u64().unwrap_or(usage.completion_tokens);
                 usage.total_tokens = v["usage"]["total_tokens"].as_u64().unwrap_or(usage.total_tokens);
             }
             let Some(choice) = v["choices"].as_array().and_then(|a| a.first()) else { continue };
+            if let Some(fr) = choice["finish_reason"].as_str() {
+                if !fr.is_empty() {
+                    finish_reason = Some(fr.to_string());
+                }
+            }
             let delta = &choice["delta"];
             if let Some(c) = delta["content"].as_str() {
                 if !c.is_empty() {
@@ -6634,11 +7447,29 @@ async fn ai_call_api_streaming(
     let mut out_calls = Vec::new();
     for (_, mut c) in tool_calls {
         if let serde_json::Value::String(s) = &c.arguments {
-            c.arguments = serde_json::from_str(s).unwrap_or(serde_json::json!({}));
+            c.arguments = serde_json::from_str(s).unwrap_or_else(|_| serde_json::json!({}));
         }
         out_calls.push(c);
     }
-    Ok((content, out_calls, usage))
+    Ok(AiStreamOutcome {
+        content,
+        reasoning,
+        tool_calls: out_calls,
+        usage,
+        finish_reason,
+    })
+}
+
+/// 遇到可恢复的临时错误（限流 / 网关 / 网络抖动 / 超时）时自动重试。
+fn ai_error_retryable(e: &str) -> bool {
+    e.contains("HTTP 429")
+        || e.contains("HTTP 500")
+        || e.contains("HTTP 502")
+        || e.contains("HTTP 503")
+        || e.contains("HTTP 504")
+        || e.contains("读取 AI 响应失败")
+        || e.contains("请求 AI 服务失败")
+        || e.contains("超时")
 }
 
 /// 聊天：注入 wiki 上下文 → 调用 OpenAI 兼容接口（最多 6 轮）→ 返回回复与需审批的工具提议。
@@ -6646,7 +7477,7 @@ async fn ai_call_api_streaming(
 #[tauri::command]
 async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> Result<AiChatResult, String> {
     let state = app_handle.state::<AppState>();
-    let (enabled, base_url, api_key, model, provider) = {
+    let (enabled, base_url, api_key, model, provider, ai_thinking) = {
         let cfg = state.config.lock().await;
         (
             cfg.ai_enabled,
@@ -6654,6 +7485,7 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
             cfg.ai_api_key.clone(),
             cfg.ai_model.clone(),
             cfg.ai_provider.clone(),
+            cfg.ai_thinking,
         )
     };
     if !enabled {
@@ -6764,9 +7596,10 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
     ]);
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    // 流式请求：总超时放宽到 300s（分块空闲 60s 在 ai_call_api_streaming 内处理）
+    // 流式请求：总超时 600s（分块空闲 120s 在 ai_call_api_streaming 内处理）
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| format!("创建请求失败: {}", e))?;
     let game_dir = get_game_dir(&app_handle).await;
@@ -6777,17 +7610,73 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
         return ai_chat_anthropic(&client, &base_url, &api_key, &model, &full, used_wiki, &app_handle, &base).await;
     }
 
+    // DeepSeek 原生支持 thinking / reasoning_effort；其他 OpenAI 兼容服务不发送该字段
+    let is_deepseek = provider.eq_ignore_ascii_case("deepseek") || base_url.contains("deepseek");
+    let thinking = if is_deepseek { Some(ai_thinking) } else { None };
+
     // 代理循环：执行只读工具；modify_files 停止循环交给前端
     let mut reply = String::new();
+    let mut reasoning_all = String::new();
     let mut usage_total = AiUsage::default();
     let mut tool_calls_out: Vec<AiToolCall> = Vec::new();
+    let mut answered = false;
     for _turn in 0..6 {
-        let (r, calls, usage) = ai_call_api_streaming(&client, &url, &api_key, &model, &full, &tools, &app_handle).await?;
-        usage_total.prompt_tokens += usage.prompt_tokens;
-        usage_total.completion_tokens += usage.completion_tokens;
-        usage_total.total_tokens += usage.total_tokens;
-        reply.push_str(&r);
+        let mut retried = 0u32;
+        let outcome = loop {
+            match ai_call_api_streaming(
+                &client, &url, &api_key, &model, &full, &tools, thinking, &app_handle,
+            )
+            .await
+            {
+                Ok(out) => {
+                    let fr = out.finish_reason.as_deref().unwrap_or("");
+                    let interrupted = fr == "insufficient_system_resource" || fr == "aborted";
+                    // 资源不足/被中断且本轮还没吐出内容 → 清空后自动重试
+                    if interrupted && out.content.is_empty() && retried < 2 {
+                        retried += 1;
+                        let _ = app_handle.emit("ai-stream", json!({ "kind": "reset" }));
+                        eprintln!("[ai-stream] 服务端中断（{}），自动重试 {}/2", fr, retried);
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        continue;
+                    }
+                    if fr == "content_filter" {
+                        return Err("AI 输出触发了内容过滤，请换一种问法".to_string());
+                    }
+                    if interrupted && out.content.is_empty() {
+                        return Err("AI 生成被服务端中断（推理资源不足），请稍后重试".to_string());
+                    }
+                    break out;
+                }
+                Err(e) if retried < 1 && ai_error_retryable(&e) => {
+                    retried += 1;
+                    let _ = app_handle.emit("ai-stream", json!({ "kind": "reset" }));
+                    eprintln!("[ai-stream] 请求失败，自动重试 {}/1: {}", retried, e);
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+
+        usage_total.prompt_tokens += outcome.usage.prompt_tokens;
+        usage_total.completion_tokens += outcome.usage.completion_tokens;
+        usage_total.total_tokens += outcome.usage.total_tokens;
+        reasoning_all.push_str(&outcome.reasoning);
+        reply.push_str(&outcome.content);
+
+        let fr = outcome.finish_reason.as_deref().unwrap_or("");
+        if fr == "length" {
+            let note = "\n\n（回答达到长度上限，已截断。）";
+            reply.push_str(note);
+            let _ = app_handle.emit("ai-stream", json!({ "kind": "content", "text": note }));
+        } else if (fr == "insufficient_system_resource" || fr == "aborted") && !outcome.content.is_empty() {
+            let note = "\n\n（生成被服务端中断，可重新发送继续。）";
+            reply.push_str(note);
+            let _ = app_handle.emit("ai-stream", json!({ "kind": "content", "text": note }));
+        }
+
+        let calls = outcome.tool_calls;
         if calls.is_empty() {
+            answered = true;
             break;
         }
         // 工具调用必须有非空 id（流式解析异常时给出明确错误，避免下一轮被 API 拒绝造成"中断"）
@@ -6800,7 +7689,7 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
             tool_calls_out.extend(modify_calls.into_iter().cloned());
             break;
         }
-        // 把带 tool_calls 的 assistant 消息加入历史
+        // 把带 tool_calls 的 assistant 消息加入历史（content 只放本轮内容，不能放累计回复）
         let calls_json: Vec<serde_json::Value> = calls
             .iter()
             .map(|c| {
@@ -6814,7 +7703,7 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
                 })
             })
             .collect();
-        let mut assistant_msg = serde_json::json!({ "role": "assistant", "content": reply });
+        let mut assistant_msg = serde_json::json!({ "role": "assistant", "content": outcome.content });
         assistant_msg["tool_calls"] = serde_json::Value::Array(calls_json);
         full.push(assistant_msg);
         // 执行只读工具（先通知前端正在做什么）
@@ -6843,7 +7732,22 @@ async fn ai_chat(messages: Vec<AiChatMessage>, app_handle: tauri::AppHandle) -> 
             }));
         }
     }
-    Ok(AiChatResult { reply, used_wiki, usage: usage_total, tool_calls: tool_calls_out })
+
+    if reply.trim().is_empty() && tool_calls_out.is_empty() {
+        return Err("AI 没有返回内容，请重试".to_string());
+    }
+    if !answered && tool_calls_out.is_empty() {
+        let note = "\n\n（已达到工具调用上限，先给出目前的分析。）";
+        reply.push_str(note);
+        let _ = app_handle.emit("ai-stream", json!({ "kind": "content", "text": note }));
+    }
+    Ok(AiChatResult {
+        reply,
+        reasoning: reasoning_all,
+        used_wiki,
+        usage: usage_total,
+        tool_calls: tool_calls_out,
+    })
 }
 
 fn truncate_str(s: &str, max: usize) -> String {
@@ -7269,7 +8173,7 @@ async fn ai_chat_anthropic(
         messages.push(serde_json::json!({ "role": "user", "content": tool_result_blocks }));
     }
 
-    Ok(AiChatResult { reply, used_wiki, usage: usage_total, tool_calls: tool_calls_out })
+    Ok(AiChatResult { reply, reasoning: String::new(), used_wiki, usage: usage_total, tool_calls: tool_calls_out })
 }
 
 // ========== 4. 启动游戏 ==========
@@ -9713,8 +10617,11 @@ fn main() {
             logout,
             cancel_download,
             search_mods,
+            search_modpacks,
             check_mod_support,
             install_mod,
+            get_mod_detail,
+            get_mod_versions,
             search_resource_packs,
             install_resource_pack,
             search_shader_packs,
@@ -9733,6 +10640,7 @@ fn main() {
             open_version_logs,
             get_offline_uuid,
             inspect_modpack,
+            download_modpack_file,
             install_modpack,
             export_modpack,
             terracotta_start,

@@ -53,3 +53,9 @@ tnl.java
 # 安卓调试包（构建产物，不进仓库）
 lumia-android-debug.apk
 *.apk
+
+# ---------- Android / 前端缓存 ----------
+.vite/
+android/.gradle/
+android/app/build/
+android/local.properties

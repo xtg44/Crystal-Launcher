@@ -1,8 +1,8 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import "./assets/main.css";
-import { i18n, resolveLocale, applyLocale } from "./i18n";
-import { getConfig } from "./utils/tauri";
+import { i18n, resolveLocale, applyLocale } from "./i18n/index.ts";
+import { getConfig } from "./utils/tauri.ts";
 
 // 启动时解析语言：设置里的偏好（auto/zh-CN/en/ja/ko）→ auto 时跟随系统语言
 // （zh 开头用中文、ja 开头用日语、ko 开头用韩语，其余一律英文）。

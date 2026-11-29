@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { currentLocale } from '../i18n'
-import { toast } from '../utils/toast'
-import { getLocalVersions, getConfig, launchGame, getIconUrl, listenLaunchStatus } from '../utils/tauri'
+import { currentLocale } from '../i18n/index.ts'
+import { toast } from '../utils/toast.ts'
+import { getLocalVersions, getConfig, launchGame, getIconUrl, listenLaunchStatus } from '../utils/tauri.ts'
 import CrashReport from './CrashReport.vue'
 import PluginInject from './PluginInject.vue'
 import VersionManageView from './VersionManageView.vue'

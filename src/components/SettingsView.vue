@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress } from '../utils/tauri'
+import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
-import { resolveLocale, applyLocale } from '../i18n'
-import { toast } from '../utils/toast'
-import { triggerEasterEgg } from '../utils/dev'
+import { resolveLocale, applyLocale } from '../i18n/index.ts'
+import { toast } from '../utils/toast.ts'
+import { triggerEasterEgg } from '../utils/dev.ts'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import AppSelect from './AppSelect.vue'
 
@@ -113,7 +113,7 @@ interface AiProviderPreset {
 }
 
 const AI_PROVIDERS: AiProviderPreset[] = [
-  { value: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  { value: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
   { value: 'siliconflow', label: '硅基流动 SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
   { value: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { value: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' },
@@ -127,6 +127,8 @@ const AI_PROVIDERS: AiProviderPreset[] = [
 const aiBaseUrl = ref('')
 const aiApiKey = ref('')
 const aiModel = ref('')
+const aiEnabled = ref(false)
+const aiThinking = ref(true)
 /** 当前选择的提供商标识（自定义时用户可自由编辑地址/模型） */
 const aiProvider = ref('deepseek')
 /** 从提供商拉取到的可用模型列表（供点击回填） */
@@ -151,6 +153,8 @@ async function loadConfig() {
     aiApiKey.value = (config.ai_api_key as string) || ''
     aiModel.value = (config.ai_model as string) || ''
     aiProvider.value = (config.ai_provider as string) || matchAiProvider(aiBaseUrl.value)
+    aiEnabled.value = config.ai_enabled === true
+    aiThinking.value = config.ai_thinking !== false
     autoUpdate.value = config.auto_update !== false
     autoDownloadUpdate.value = config.auto_download_update !== false
     autoRestartUpdate.value = config.auto_restart_update === true
@@ -292,6 +296,18 @@ async function saveLanguage() {
   }
 }
 
+/** 只保存 AI 开关：避免用户还没填完 Key/模型时误覆盖已有配置 */
+async function saveAiFlags() {
+  try {
+    const config = await getConfig()
+    config.ai_enabled = aiEnabled.value
+    config.ai_thinking = aiThinking.value
+    await saveConfig(config)
+  } catch {
+    // 静默失败
+  }
+}
+
 /** 保存 AI 助手配置 */
 async function saveAiConfig() {
   try {
@@ -300,6 +316,8 @@ async function saveAiConfig() {
     config.ai_api_key = aiApiKey.value.trim()
     config.ai_model = aiModel.value.trim()
     config.ai_provider = aiProvider.value
+    config.ai_enabled = aiEnabled.value
+    config.ai_thinking = aiThinking.value
     await saveConfig(config)
     toast(t('ai.saved'), 'success')
   } catch (err) {
@@ -694,7 +712,17 @@ function handleVersionClick(e: MouseEvent) {
       <div class="section-title">{{ t('ai.settings') }}</div>
 
       <div class="setting-card">
-        <div class="setting-label">{{ t('ai.provider') }}</div>
+        <label class="toggle-switch full">
+          <input type="checkbox" v-model="aiEnabled" @change="saveAiFlags" />
+          <span class="slider"></span>
+          <span class="toggle-label">{{ t('ai.enabled') }}</span>
+        </label>
+        <label class="toggle-switch full" style="margin-top: 10px">
+          <input type="checkbox" v-model="aiThinking" @change="saveAiFlags" />
+          <span class="slider"></span>
+          <span class="toggle-label">{{ t('ai.thinking') }}</span>
+        </label>
+        <div class="setting-label" style="margin-top: 12px">{{ t('ai.provider') }}</div>
         <div class="setting-row">
           <AppSelect v-model="aiProvider" :options="aiProviderOptions" @change="selectProvider" />
         </div>

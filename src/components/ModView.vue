@@ -10,13 +10,24 @@ import {
   type ModSearchItem,
   type LocalVersionInfo,
   type ModSupportInfo,
-} from '../utils/tauri'
-import { translateModQuery } from '../utils/modNames'
+} from '../utils/tauri.ts'
+import { translateModQuery } from '../utils/modNames.ts'
 import AppSelect from './AppSelect.vue'
+import ModDetailView from './ModDetailView.vue'
 
 const { t } = useI18n()
 
-// ============ 筛选状态 ============
+const emit = defineEmits<{
+  (event: 'install-modpack', path: string): void
+}>()
+
+// ============ 详情页状态 ============
+const detailMod = ref<{ projectId: string; modName: string; source: string } | null>(null)
+function openDetail(mod: ModSearchItem) {
+  detailMod.value = { projectId: mod.id, modName: mod.name, source: mod.source }
+}
+
+// ============ 筛选状态（PCL 式：条件改完点「搜索」才生效） ============
 const keyword = ref('')
 const loaderFilter = ref('')
 const versionFilter = ref('')
@@ -38,29 +49,28 @@ async function loadMcVersions() {
   }
 }
 
-// ============ 模组搜索（Modrinth / CurseForge 真实数据 + 无限滚动翻页） ============
+// ============ 模组搜索（Modrinth / CurseForge 真实数据 + 分页） ============
 const mods = ref<ModSearchItem[]>([])
 const loading = ref(false)
 const searchError = ref('')
-const PAGE_SIZE = 30
-const pageOffset = ref(0)
-const hasMore = ref(true)
-const loadingMore = ref(false)
+const PAGE_SIZE = 20
+const page = ref(1)
+const hasMore = ref(false)
+const listRef = ref<HTMLElement | null>(null)
 
-let debounceTimer: ReturnType<typeof setTimeout> | null = null
-
-async function runSearch() {
+async function runSearch(resetPage = true) {
+  if (loading.value) return
+  if (resetPage) page.value = 1
   loading.value = true
   searchError.value = ''
-  pageOffset.value = 0
-  hasMore.value = true
+  hasMore.value = false
   try {
     const list = await searchMods({
       query: translateModQuery(keyword.value.trim()),
       loader: loaderFilter.value,
       mcVersion: versionFilter.value,
       source: sourceFilter.value,
-      offset: 0,
+      offset: (page.value - 1) * PAGE_SIZE,
       limit: PAGE_SIZE,
     })
     mods.value = list
@@ -73,45 +83,42 @@ async function runSearch() {
   }
 }
 
-async function loadMore() {
-  if (loading.value || loadingMore.value || !hasMore.value) return
-  loadingMore.value = true
-  try {
-    const nextOffset = pageOffset.value + PAGE_SIZE
-    const list = await searchMods({
-      query: translateModQuery(keyword.value.trim()),
-      loader: loaderFilter.value,
-      mcVersion: versionFilter.value,
-      source: sourceFilter.value,
-      offset: nextOffset,
-      limit: PAGE_SIZE,
-    })
-    for (const m of list) {
-      if (!mods.value.some(x => x.id === m.id && x.source === m.source)) {
-        mods.value.push(m)
-      }
-    }
-    pageOffset.value = nextOffset
-    hasMore.value = list.length >= PAGE_SIZE
-  } catch (err) {
-    console.error('加载更多失败:', err)
-  } finally {
-    loadingMore.value = false
-  }
+async function goPage(target: number) {
+  if (loading.value || target < 1) return
+  if (target > page.value && !hasMore.value) return
+  page.value = target
+  await runSearch(false)
+  listRef.value?.scrollTo({ top: 0 })
 }
 
-function onListScroll(event: Event) {
-  const el = event.target as HTMLElement
-  if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
-    loadMore()
-  }
+function resetFilters() {
+  keyword.value = ''
+  loaderFilter.value = ''
+  versionFilter.value = ''
+  sourceFilter.value = 'modrinth'
+  runSearch(true)
 }
 
-watch([loaderFilter, versionFilter, sourceFilter], () => runSearch())
-watch(keyword, () => {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(runSearch, 350)
+// 改了条件但还没点搜索时，页码回到 1，避免翻到第 3 页再套新条件
+watch([keyword, loaderFilter, versionFilter, sourceFilter], () => {
+  page.value = 1
 })
+
+/** PCL 同款「安装已有整合包」：选一个本地 .mrpack/.zip，交给 App 的整合包安装弹窗 */
+async function pickModpack() {
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: t('modView.modpackFilter'), extensions: ['mrpack', 'zip'] }],
+    })
+    if (typeof selected === 'string' && selected) {
+      emit('install-modpack', selected)
+    }
+  } catch (err) {
+    console.error('选择整合包失败:', err)
+  }
+}
 
 // ============ 兼容性判定 ============
 function compatInfo(name: string): ModSupportInfo | null {
@@ -259,17 +266,6 @@ const sourceOptions = computed(() =>
   SOURCE_OPTIONS.map(s => ({ value: s, label: SOURCE_LABELS[s] })),
 )
 
-const MOD_COLORS: string[] = [
-  '#3b82f6', '#f59e0b', '#ef4444', '#a78bfa', '#22c55e', '#06b6d4',
-  '#f97316', '#eab308', '#8b5cf6', '#ec4899', '#14b8a6', '#6366f1',
-]
-
-function modColor(name: string): string {
-  let hash = 0
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0
-  return MOD_COLORS[Math.abs(hash) % MOD_COLORS.length]
-}
-
 function modInitial(name: string): string {
   return name.charAt(0).toUpperCase()
 }
@@ -285,78 +281,162 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="mod-content">
-    <!-- 筛选框：名称 / 模组加载器 / 版本 / 来源 -->
-    <div class="filter-bar">
-      <input
-        type="text"
-        v-model="keyword"
-        :placeholder="$t('modView.namePlaceholder')"
-        class="filter-input keyword-input"
-      />
-      <AppSelect v-model="loaderFilter" :options="loaderOptions" />
-      <AppSelect v-model="versionFilter" :options="versionOptions" />
-      <AppSelect v-model="sourceFilter" :options="sourceOptions" />
+  <!-- 详情页 -->
+  <ModDetailView
+    v-if="detailMod"
+    :project-id="detailMod.projectId"
+    :mod-name="detailMod.modName"
+    :source="detailMod.source"
+    @close="detailMod = null"
+  />
+
+  <div v-else class="mod-content">
+    <!-- 搜索卡片：标签在左、输入在右，条件改完点「搜索」（PCL 的交互） -->
+    <div class="search-card">
+      <div class="search-title">{{ $t('modView.searchTitle') }}</div>
+      <div class="search-grid">
+        <label class="field">
+          <span class="field-label">{{ $t('modView.namePlaceholder') }}</span>
+          <input
+            type="text"
+            v-model="keyword"
+            class="field-input"
+            @keyup.enter="runSearch()"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ $t('modView.fieldSource') }}</span>
+          <AppSelect v-model="sourceFilter" :options="sourceOptions" class="field-select" style="flex: 1; min-width: 0" />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ $t('download.colVersion') }}</span>
+          <AppSelect v-model="versionFilter" :options="versionOptions" class="field-select" style="flex: 1; min-width: 0" />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ $t('modView.loader') }}</span>
+          <AppSelect v-model="loaderFilter" :options="loaderOptions" class="field-select" style="flex: 1; min-width: 0" />
+        </label>
+      </div>
+      <div class="search-actions">
+        <button class="search-btn primary" :disabled="loading" @click="runSearch()">
+          {{ $t('modView.searchAction') }}
+        </button>
+        <button class="search-btn" :disabled="loading" @click="resetFilters">
+          {{ $t('modView.resetFilters') }}
+        </button>
+        <button class="search-btn" @click="pickModpack">
+          {{ $t('modView.installModpack') }}
+        </button>
+      </div>
     </div>
 
-    <!-- 模组列表（下载量排序 + 滚动到底自动加载更多） -->
-    <div class="mod-list" @scroll="onListScroll">
-      <div v-if="loading" class="empty-state">
-        <span class="empty-text">{{ $t('modView.searching') }}</span>
+    <!-- 结果卡片列表：保持原来的圆角/底色/间距 -->
+    <div class="mod-list" ref="listRef">
+      <div v-if="loading" class="skeleton-list" aria-hidden="true">
+        <div v-for="i in 8" :key="i" class="mod-card skeleton-card">
+          <span class="sk sk-icon"></span>
+          <div class="sk-lines">
+            <span class="sk sk-name"></span>
+            <span class="sk sk-summary"></span>
+            <span class="sk sk-meta"></span>
+          </div>
+          <span class="sk sk-action"></span>
+        </div>
       </div>
+
       <div v-else-if="searchError" class="empty-state">
         <span class="empty-text error-text">{{ $t('modView.searchFailed', { msg: searchError }) }}</span>
       </div>
       <div v-else-if="mods.length === 0" class="empty-state">
         <span class="empty-text">{{ $t('modView.noMods') }}</span>
       </div>
-      <div v-for="mod in mods" :key="mod.id" class="mod-card">
-        <div class="mod-icon" :style="{ background: `linear-gradient(135deg, ${modColor(mod.name)}, ${modColor(mod.name)}cc)` }">
-          <img
-            v-if="mod.iconUrl && !iconFailed.includes(mod.id)"
-            :src="mod.iconUrl"
-            :alt="mod.name"
-            class="mod-icon-img"
-            loading="lazy"
-            @error="markIconFailed(mod.id)"
-          />
-          <span v-else class="mod-icon-letter">{{ modInitial(mod.name) }}</span>
-        </div>
 
-        <div class="mod-info">
-          <span class="mod-name">{{ mod.name }}</span>
-          <span class="mod-meta">
-            {{ t('modView.meta', { count: formatDownloads(mod.downloads), days: daysAgo(mod.updatedAt) }) }}
-          </span>
-        </div>
-
-        <span class="source-badge" :class="mod.source">{{ SOURCE_LABELS[mod.source] }}</span>
-
-        <button
-          class="mod-download-btn"
-          :class="{ done: installedIds.includes(mod.id) }"
-          @click="openInstall(mod)"
+      <template v-else>
+        <div
+          v-for="mod in mods"
+          :key="mod.id"
+          class="mod-card mod-card-clickable"
+          role="button"
+          tabindex="0"
+          :title="$t('modView.detail')"
+          :aria-label="mod.name"
+          @click="openDetail(mod)"
+          @keydown.enter.self="openDetail(mod)"
+          @keydown.space.self.prevent="openDetail(mod)"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7 10 12 15 17 10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          <span>{{ installedIds.includes(mod.id) ? $t('modView.installed') : $t('modView.download') }}</span>
-        </button>
-      </div>
-      <div v-if="loadingMore" class="list-footer">
-        <svg class="spinning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/>
-          <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/>
-          <line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>
-          <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/>
+          <div class="mod-icon">
+            <img
+              v-if="mod.iconUrl && !iconFailed.includes(mod.id)"
+              :src="mod.iconUrl"
+              :alt="mod.name"
+              class="mod-icon-img"
+              loading="lazy"
+              @error="markIconFailed(mod.id)"
+            />
+            <span v-else class="mod-icon-letter">{{ modInitial(mod.name) }}</span>
+          </div>
+
+          <div class="mod-info">
+            <div class="mod-name-row">
+              <span class="mod-name" :title="mod.name">{{ mod.name }}</span>
+              <div v-if="mod.loaders.length" class="mod-loaders" :title="mod.loaders.map(loaderLabel).join(' · ')">
+                <span v-for="l in mod.loaders.slice(0, 3)" :key="l" class="loader-tag">{{ loaderLabel(l) }}</span>
+                <span v-if="mod.loaders.length > 3" class="loader-more">+{{ mod.loaders.length - 3 }}</span>
+              </div>
+            </div>
+            <span v-if="mod.summary" class="mod-summary" :title="mod.summary">{{ mod.summary }}</span>
+            <span class="mod-meta">
+              {{ SOURCE_LABELS[mod.source] }} ·
+              {{ $t('modView.meta', { count: formatDownloads(mod.downloads), days: daysAgo(mod.updatedAt) }) }}
+            </span>
+          </div>
+
+          <button
+            class="mod-action"
+            :class="{ done: installedIds.includes(mod.id) }"
+            :title="installedIds.includes(mod.id) ? $t('modView.installed') : $t('modView.download')"
+            :aria-label="installedIds.includes(mod.id) ? $t('modView.installed') : $t('modView.download')"
+            @click.stop="openInstall(mod)"
+          >
+            <svg v-if="!installedIds.includes(mod.id)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v10" />
+              <path d="m8 10 4 4 4-4" />
+              <path d="M5 19h14" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m5 12 4 4L19 6" />
+            </svg>
+          </button>
+        </div>
+      </template>
+
+    </div>
+
+    <!-- 分页：与 PCL 一样用页码切换，不再无限滚动 -->
+    <div class="page-bar">
+      <button
+        class="page-btn"
+        :disabled="page <= 1 || loading"
+        :aria-label="$t('modView.prevPage')"
+        :title="$t('modView.prevPage')"
+        @click="goPage(page - 1)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m15 18-6-6 6-6" />
         </svg>
-        <span>{{ $t('modView.loadingMore') }}</span>
-      </div>
-      <div v-else-if="!hasMore && mods.length > 0" class="list-footer">
-        <span>{{ $t('modView.endOfList') }}</span>
-      </div>
+      </button>
+      <span class="page-label">{{ $t('modView.page', { page }) }}</span>
+      <button
+        class="page-btn"
+        :disabled="!hasMore || loading"
+        :aria-label="$t('modView.nextPage')"
+        :title="$t('modView.nextPage')"
+        @click="goPage(page + 1)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </button>
     </div>
 
     <!-- 安装弹窗：选择要装到的游戏版本 -->
@@ -364,7 +444,11 @@ onMounted(() => {
       <div class="popup-card">
         <div class="popup-header">
           <span class="popup-title">{{ $t('modView.installTitle', { name: installTarget?.name }) }}</span>
-          <button class="popup-close" @click="showInstallPopup = false">X</button>
+          <button class="popup-close" :aria-label="$t('common.close')" @click="showInstallPopup = false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
         </div>
         <div class="popup-body">
           <div v-if="installedVersions.length === 0" class="empty-text">
@@ -378,7 +462,6 @@ onMounted(() => {
           >
             <span class="version-name">{{ v.name }}</span>
             <span class="loader-badge" :class="v.loader">{{ loaderLabel(v.loader) }}</span>
-            <!-- 兼容性状态 -->
             <span v-if="compatChecks[v.name] === null && v.loader !== 'vanilla'" class="compat-badge checking">
               {{ $t('modView.compatChecking') }}
             </span>
@@ -404,9 +487,7 @@ onMounted(() => {
               </svg>
               <span v-else>{{ $t('modView.install') }}</span>
             </button>
-            <!-- 原版版本：列出但明确提示不支持安装模组，避免小白困惑 -->
             <span v-else class="vanilla-no-mods">{{ $t('modView.vanillaNoMods') }}</span>
-            <!-- 依赖提示 -->
             <span v-if="isCompatible(v.name) && depsOf(v.name).length > 0" class="dep-hint">
               {{ $t('modView.depsHint', { deps: depsOf(v.name).join(', ') }) }}
             </span>
@@ -424,30 +505,58 @@ onMounted(() => {
   </div>
 </template>
 
+
 <style scoped>
 .mod-content {
-  flex: 1;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-/* ===== 筛选框 ===== */
-.filter-bar {
-  display: flex;
-  gap: 10px;
-  padding: 10px;
+/* ===== 搜索卡片：PCL 的字段布局，沿用原来的圆角灰底 ===== */
+.search-card {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px 12px;
   background: var(--card-bg);
   border-radius: 10px;
   flex-shrink: 0;
+  box-sizing: border-box;
 }
-.keyword-input {
+.search-title {
+  margin-bottom: 8px;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-color);
+}
+.search-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 8px 10px;
+}
+.field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.field-label {
+  width: 40px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 11px;
+  color: var(--label-color);
+}
+.field-input {
   flex: 1;
-  min-width: 120px;
-}
-.filter-input, .filter-select {
-  padding: 8px 14px;
+  min-width: 0;
+  height: 35px;
+  padding: 0 12px;
   border: none;
   border-radius: 8px;
   background: var(--button-bg);
@@ -457,43 +566,79 @@ onMounted(() => {
   outline: none;
   box-sizing: border-box;
 }
-.filter-input::placeholder {
+.field-input::placeholder {
   color: var(--label-color);
 }
-.filter-select {
-  appearance: none;
-  cursor: pointer;
-  min-width: 110px;
-  padding-right: 28px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  background-size: 14px;
+.field-input:focus {
+  box-shadow: inset 0 0 0 1px var(--accent-color);
 }
-.filter-select option {
-  background: var(--panel-bg);
+.search-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.search-btn {
+  height: 30px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 7px;
+  background: var(--button-bg);
   color: var(--text-color);
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.search-btn:hover:not(:disabled) {
+  background: var(--button-active);
+}
+.search-btn.primary {
+  background: var(--accent-color);
+  color: var(--accent-text-color);
+}
+.search-btn.primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.search-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-/* ===== 列表 ===== */
+/* ===== 卡片列表：与下载页版本卡片同一套圆角/底色/间距 ===== */
 .mod-list {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 .mod-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 14px;
   padding: 10px 12px;
   background: var(--card-bg);
   border-radius: 10px;
-  transition: background 150ms ease;
+  box-sizing: border-box;
+  transition: background-color 150ms ease;
 }
 .mod-card:hover {
   background: var(--button-bg);
+}
+.mod-card-clickable {
+  cursor: pointer;
+}
+.mod-card:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
 }
 .mod-icon {
   width: 44px;
@@ -504,6 +649,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  background: var(--button-bg);
 }
 .mod-icon-img {
   width: 100%;
@@ -512,210 +658,222 @@ onMounted(() => {
 }
 .mod-icon-letter {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 20px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.92);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--label-color);
 }
 .mod-info {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+.mod-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .mod-name {
+  flex: 1;
+  min-width: 0;
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-color);
-  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mod-loaders {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  max-width: 190px;
+  overflow: hidden;
+}
+.loader-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 9.5px;
+  line-height: 14px;
+  color: var(--label-color);
+  white-space: nowrap;
+}
+.loader-more {
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 9.5px;
+  color: var(--label-color);
+  opacity: 0.75;
+  white-space: nowrap;
+}
+.mod-summary {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--label-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .mod-meta {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 14px;
   color: var(--label-color);
-  opacity: 0.75;
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
+  opacity: 0.8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.source-badge {
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 10px;
-  border-radius: 6px;
+.mod-action {
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
-}
-.source-badge.curseforge {
-  color: #ff7849;
-  background: rgba(241, 100, 54, 0.14);
-}
-.source-badge.modrinth {
-  color: #1bd96a;
-  background: rgba(27, 217, 106, 0.14);
-}
-.mod-download-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
+  justify-content: center;
+  padding: 0;
   border: none;
   border-radius: 8px;
   background: var(--accent-color);
   color: var(--accent-text-color);
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 13px;
-  font-weight: 500;
   cursor: pointer;
-  flex-shrink: 0;
   transition: transform 100ms ease, opacity 150ms ease;
 }
-.mod-download-btn svg {
+.mod-action:hover {
+  opacity: 0.88;
+}
+.mod-action:active {
+  transform: scale(0.94);
+}
+.mod-action svg {
   width: 15px;
   height: 15px;
 }
-.mod-download-btn:active {
-  transform: scale(0.94);
-}
-.mod-download-btn.done {
+.mod-action.done {
   background: var(--button-bg);
   color: var(--text-color);
   opacity: 0.6;
   cursor: default;
 }
 
-/* ===== 安装弹窗 ===== */
-.popup-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-}
-.popup-card {
-  width: 420px;
-  max-width: calc(100vw - 60px);
-  max-height: 70vh;
+/* ===== 加载骨架 ===== */
+.skeleton-list {
   display: flex;
   flex-direction: column;
-  background: var(--panel-bg);
-  border-radius: 14px;
-  overflow: hidden;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  gap: 6px;
 }
-.popup-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-color);
+.skeleton-card {
+  pointer-events: none;
 }
-.popup-title {
-  flex: 1;
-  min-width: 0;
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-color);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.popup-close {
-  background: none;
-  border: none;
-  cursor: pointer;
-  color: var(--text-color);
-  opacity: 0.6;
-  font-size: 14px;
-  padding: 4px 8px;
-}
-.popup-close:hover {
-  opacity: 1;
-}
-.popup-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 16px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.version-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--card-bg);
-  border-radius: 10px;
-}
-.version-row.disabled {
-  opacity: 0.5;
-}
-.version-name {
-  flex: 1;
-  min-width: 0;
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-color);
-}
-.loader-badge {
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 11px;
-  padding: 2px 10px;
-  border-radius: 6px;
-  flex-shrink: 0;
-  color: var(--text-color);
+.sk {
+  display: block;
   background: var(--button-bg);
-  opacity: 0.8;
+  border-radius: 4px;
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
 }
-.loader-badge.forge { color: #f39c12; background: rgba(243, 156, 18, 0.15); }
-.loader-badge.fabric { color: #7d8aa5; background: rgba(125, 138, 165, 0.18); }
-.loader-badge.neoforge { color: #e94560; background: rgba(233, 69, 96, 0.15); }
-.row-install-btn {
+.sk-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.sk-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sk-name {
+  width: 32%;
+  height: 12px;
+}
+.sk-summary {
+  width: 58%;
+  height: 9px;
+}
+.sk-meta {
+  width: 24%;
+  height: 8px;
+}
+.sk-action {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.3; }
+}
+.empty-state {
+  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: 64px;
-  padding: 6px 14px;
-  border: none;
-  border-radius: 8px;
-  background: var(--accent-color);
-  color: var(--accent-text-color);
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 13px;
-  cursor: pointer;
-  flex-shrink: 0;
+  padding: 24px;
 }
-.row-install-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.row-install-btn svg {
-  width: 14px;
-  height: 14px;
-}
-.vanilla-no-mods {
+.empty-text {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 12px;
   color: var(--label-color);
-  opacity: 0.8;
+  text-align: center;
+  line-height: 1.6;
+}
+.error-text {
+  color: #ff3b30;
+}
+.page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 36px;
   flex-shrink: 0;
-  padding: 0 4px;
+}
+.page-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: var(--button-bg);
+  color: var(--text-color);
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.page-btn:hover:not(:disabled) {
+  background: var(--button-active);
+}
+.page-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.page-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.page-label {
+  min-width: 52px;
+  text-align: center;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 11px;
+  color: var(--label-color);
+  font-variant-numeric: tabular-nums;
 }
 .spinning {
   animation: spin 1s linear infinite;
@@ -724,65 +882,146 @@ onMounted(() => {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
-.install-error {
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  word-break: break-all;
-}
-.error-text {
-  color: #ff3b30;
-}
 
-.empty-state {
-  flex: 1;
+/* ===== 安装弹窗 ===== */
+.popup-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 100;
 }
-.list-footer {
+.popup-card {
+  width: 420px;
+  max-width: calc(100vw - 60px);
+  max-height: 72vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--popup-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--popup-shadow);
+}
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+.popup-title {
+  flex: 1;
+  min-width: 0;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.popup-close {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-color);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+.popup-close:hover {
+  opacity: 1;
+  background: var(--row-hover);
+}
+.popup-close svg {
+  width: 15px;
+  height: 15px;
+}
+.popup-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--card-bg);
+  border-radius: 8px;
+  flex-wrap: wrap;
+}
+.version-row.disabled {
+  opacity: 0.55;
+}
+.version-name {
+  flex: 1;
+  min-width: 0;
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-color);
+}
+.loader-badge {
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  color: var(--label-color);
+  background: var(--button-bg);
+}
+.loader-badge.forge { color: #b45309; background: rgba(243, 156, 18, 0.14); }
+.loader-badge.fabric { color: #5b6478; background: rgba(125, 138, 165, 0.16); }
+.loader-badge.neoforge { color: #c2410c; background: rgba(233, 69, 96, 0.12); }
+.row-install-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 14px 0;
+  min-width: 58px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 7px;
+  background: var(--accent-color);
+  color: var(--accent-text-color);
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.row-install-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.row-install-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.vanilla-no-mods {
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 11px;
   color: var(--label-color);
   flex-shrink: 0;
 }
-.list-footer svg {
-  width: 14px;
-  height: 14px;
-}
-.empty-text {
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 14px;
-  color: var(--text-color);
-  opacity: 0.5;
-}
-.error-text.empty-text {
-  opacity: 1;
-}
-
-.mod-list::-webkit-scrollbar, .popup-body::-webkit-scrollbar {
-  width: 4px;
-}
-.mod-list::-webkit-scrollbar-track, .popup-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-.mod-list::-webkit-scrollbar-thumb, .popup-body::-webkit-scrollbar-thumb {
-  background: var(--button-bg);
-  border-radius: 2px;
-}
-
-/* ===== 兼容性徽标 ===== */
 .compat-badge {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 10px;
   font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
   flex-shrink: 1;
   max-width: 96px;
   overflow: hidden;
@@ -792,27 +1031,29 @@ onMounted(() => {
 .compat-badge.checking {
   color: var(--label-color);
   background: var(--button-bg);
-  opacity: 0.8;
 }
 .compat-badge.yes {
-  color: #1bd96a;
+  color: #15803d;
   background: rgba(27, 217, 106, 0.14);
 }
 .compat-badge.no {
-  color: #ff3b30;
-  background: rgba(255, 59, 48, 0.14);
+  color: #b91c1c;
+  background: rgba(255, 59, 48, 0.12);
 }
 .dep-hint {
+  flex-basis: 100%;
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 10px;
   color: var(--label-color);
-  opacity: 0.85;
-  flex-shrink: 1;
-  flex-basis: 0;
-  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.install-error {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 /* ===== 依赖安装提示 toast ===== */
@@ -824,9 +1065,9 @@ onMounted(() => {
   max-width: 70vw;
   padding: 10px 18px;
   border-radius: 10px;
-  background: var(--panel-bg);
+  background: var(--popup-bg);
   border: 1px solid var(--border-color);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--popup-shadow);
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 13px;
   color: var(--text-color);
@@ -843,5 +1084,25 @@ onMounted(() => {
 .toast-leave-to {
   opacity: 0;
   transform: translateX(-50%) translateY(8px);
+}
+
+@media (max-width: 820px) {
+  .mod-loaders {
+    max-width: 120px;
+  }
+  .mod-summary {
+    max-width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mod-card,
+  .mod-action,
+  .sk {
+    animation: none;
+    transition: none;
+  }
+  .mod-action:active {
+    transform: none;
+  }
 }
 </style>

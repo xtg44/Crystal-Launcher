@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { pluginUiTree, pluginUiEvent } from '../utils/tauri'
-import type { PluginControlNode, PluginNotify } from '../utils/tauri'
+import { pluginUiTree, pluginUiEvent } from '../utils/tauri.ts'
+import type { PluginControlNode, PluginNotify } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
 import AppSelect from './AppSelect.vue'
 

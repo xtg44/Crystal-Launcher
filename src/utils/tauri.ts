@@ -220,6 +220,34 @@ export async function searchMods(params: {
   })
 }
 
+export async function searchModpacks(params: {
+  query: string
+  loader: string
+  mcVersion: string
+  source: string
+  offset: number
+  limit: number
+}): Promise<ModSearchItem[]> {
+  return await invoke('search_modpacks', {
+    query: params.query,
+    loader: params.loader,
+    mcVersion: params.mcVersion,
+    source: params.source,
+    offset: params.offset,
+    limit: params.limit,
+  })
+}
+
+/** 下载在线整合包到本地临时文件，返回本地路径（随后交给整合包安装弹窗） */
+export async function downloadModpackFile(
+  projectId: string,
+  source: string,
+  versionId: string,
+  fileName: string,
+): Promise<string> {
+  return await invoke('download_modpack_file', { projectId, source, versionId, fileName })
+}
+
 export interface ModSupportInfo {
   supported: boolean
   reason?: string | null
@@ -237,6 +265,42 @@ export interface ModInstallResult {
 
 export async function installMod(projectId: string, versionName: string, source: string): Promise<ModInstallResult> {
   return await invoke('install_mod', { projectId, versionName, source })
+}
+
+// ============ 模组详情 / 版本列表 ============
+export interface ModGalleryImage {
+  url: string
+  title: string
+}
+
+export interface ModDetail {
+  id: string
+  name: string
+  summary: string
+  description: string
+  iconUrl: string
+  author: string
+  source: string
+  downloads: number
+  updatedAt: string
+  gallery: ModGalleryImage[]
+}
+
+export interface ModVersion {
+  id: string
+  versionNumber: string
+  gameVersions: string[]
+  loaders: string[]
+  publishedAt: string
+  fileName: string
+}
+
+export async function getModDetail(projectId: string, source: string): Promise<ModDetail> {
+  return await invoke('get_mod_detail', { projectId, source })
+}
+
+export async function getModVersions(projectId: string, source: string): Promise<ModVersion[]> {
+  return await invoke('get_mod_versions', { projectId, source })
 }
 
 export async function searchResourcePacks(params: {
@@ -464,6 +528,8 @@ export interface AiUsage {
 
 export interface AiChatResult {
   reply: string
+  /** 思考模式下模型输出的推理内容（无思考时为空字符串） */
+  reasoning: string
   /** 是否注入了 Wiki 参考资料（只有此时才需要标注来源） */
   usedWiki: boolean
   /** 本次请求的 token 用量 */

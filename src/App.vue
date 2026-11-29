@@ -13,6 +13,7 @@ import AiAssistantView from "./components/AiAssistantView.vue";
 import MusicView from "./components/MusicView.vue";
 import PluginPage from "./components/PluginPage.vue";
 import PluginCenter from "./components/PluginCenter.vue";
+import LabView from "./components/LabView.vue";
 import PlayerBar from "./components/PlayerBar.vue";
 import WhatsNewModal from "./components/WhatsNewModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
@@ -21,9 +22,9 @@ import ConfirmHost from "./components/ConfirmHost.vue";
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
-import { listenTouchBarAction, setTouchBarProgress, pluginList, getConfig, saveConfig } from './utils/tauri'
-import type { PluginInfo } from './utils/tauri'
-import { cleanSvg } from './utils/svg'
+import { listenTouchBarAction, setTouchBarProgress, pluginList, getConfig, saveConfig } from './utils/tauri.ts'
+import type { PluginInfo } from './utils/tauri.ts'
+import { cleanSvg } from './utils/svg.ts'
 import homeIcon from './assets/icons/home.svg?raw'
 import packageIcon from './assets/icons/package.svg?raw'
 import downloadIcon from './assets/icons/download.svg?raw'
@@ -32,6 +33,9 @@ import musicIcon from './assets/icons/music.svg?raw'
 import aiIcon from './assets/icons/ai.svg?raw'
 import settingsIcon from './assets/icons/settings.svg?raw'
 import pluginIcon from './assets/icons/plugin.svg?raw'
+import labIcon from './assets/icons/lab.svg?raw'
+import mapIcon from './assets/icons/map.svg?raw'
+import litematicaIcon from './assets/icons/litematica.svg?raw'
 
 // 侧边栏图标（?raw 内联 + cleanSvg 统一尺寸，颜色跟随 currentColor）
 const navIcons: Record<string, string> = {
@@ -43,21 +47,28 @@ const navIcons: Record<string, string> = {
   ai: cleanSvg(aiIcon),
   settings: cleanSvg(settingsIcon),
   'plugin-center': cleanSvg(pluginIcon),
+  lab: cleanSvg(labIcon),
+  map: cleanSvg(mapIcon),
+  litematica: cleanSvg(litematicaIcon),
 }
 
 const { t } = useI18n()
 
-type ViewType = 'home' | 'version' | 'download' | 'download-config' | 'settings' | 'terracotta' | 'ai' | 'music' | 'plugin' | 'plugin-center'
+type ViewType = 'home' | 'version' | 'download' | 'download-config' | 'settings' | 'terracotta' | 'ai' | 'music' | 'plugin' | 'plugin-center' | 'lab'
 
 interface NavItem {
   label: string
-  view: ViewType
+  view?: ViewType
   icon?: string
   pluginId?: string
+  expanded?: boolean
+  children?: NavItem[]
 }
 
 const currentView = ref<ViewType>('home')
 const currentPluginId = ref('')
+/** 「实验室」顶级项的展开状态 */
+const labExpanded = ref(false)
 const pluginRegistry = ref<PluginInfo[]>([])
 const sidebarVisible = ref<Record<string, boolean>>({})
 const themeColor = ref('#ffffff')
@@ -69,22 +80,41 @@ const bgMuted = ref(localStorage.getItem('lumia-bg-muted') !== '0')
 /** 窗口失焦时暂停动态背景：省电、也避免后台白烧 GPU */
 const bgPauseOnBlur = ref(localStorage.getItem('lumia-bg-pause-blur') !== '0')
 const bgVideoRef = ref<HTMLVideoElement | null>(null)
-const windowFocused = ref(true)
+/** 窗口是否最小化/隐藏（真正不可见）。区别于失焦：OBS 窗口采集时窗口是可见但失焦的，不应因此暂停壁纸 */
+const windowMinimized = ref(false)
 /** 系统「减少动态效果」偏好：尊重它，就不自动播放背景视频 */
 const prefersReducedMotion = ref(false)
 const prefersReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+
+/** 失焦暂停的真正依据：窗口不可见（最小化/隐藏）。失焦但可见（如被屏幕采集/窗口采集）不影响播放 */
+const bgPauseDueToVisibility = computed(() => bgPauseOnBlur.value && windowMinimized.value)
 
 function handleMotionPreferenceChange(e: MediaQueryListEvent) {
   prefersReducedMotion.value = e.matches
 }
 
 function handleWindowFocus() {
-  windowFocused.value = true
+  refreshWindowMinimized()
 }
 
 function handleWindowBlur() {
-  windowFocused.value = false
+  refreshWindowMinimized()
 }
+
+/** 用 Tauri 窗口真实几何状态刷新「是否最大化/隐藏」：
+ *  最小化/最大化时的 onResized 会把 size 置 0，据此精确判断不可见。*/
+async function refreshWindowMinimized() {
+  try {
+    const win = getCurrentWindow()
+    const minimized = await win.isMinimized()
+    if (windowMinimized.value !== minimized) {
+      windowMinimized.value = minimized
+    }
+  } catch (err) {
+    // web 预览等无 Tauri host 的环境忽略
+  }
+}
+let unlistenResize: (() => void) | null = null
 
 function handleBgMutedChange(muted: boolean) {
   bgMuted.value = muted
@@ -114,6 +144,13 @@ let lastTouchBarProgress = -1
 // ===== 整合包拖拽安装 =====
 const showModpackModal = ref(false)
 const modpackPath = ref('')
+
+/** 从下载页「安装已有整合包」打开安装弹窗（与拖拽入口共用同一套状态） */
+function openModpackInstaller(path: string) {
+  if (!path) return
+  modpackPath.value = path
+  showModpackModal.value = true
+}
 
 async function setupDragDrop() {
   try {
@@ -296,6 +333,10 @@ onMounted(() => {
   window.addEventListener('blur', handleWindowBlur)
   prefersReducedMotion.value = prefersReducedMotionQuery.matches
   prefersReducedMotionQuery.addEventListener('change', handleMotionPreferenceChange)
+  // 用 Tauri 的 resized 事件精确判断窗口最小化/隐藏（OBS 窗口采集时窗口可见但不失帧）
+  getCurrentWindow().onResized(() => refreshWindowMinimized()).then((un) => {
+    unlistenResize = un
+  }).catch(() => {})
   setupDragDrop()
   // 监听 Touch Bar 按钮（macOS；其他平台事件不会到达）
   listenTouchBarAction(handleTouchBarAction).then((un) => {
@@ -346,6 +387,9 @@ onUnmounted(() => {
   window.removeEventListener('focus', handleWindowFocus)
   window.removeEventListener('blur', handleWindowBlur)
   prefersReducedMotionQuery.removeEventListener('change', handleMotionPreferenceChange)
+  if (unlistenResize) {
+    unlistenResize()
+  }
   if (unlistenTouchBar) {
     unlistenTouchBar()
   }
@@ -367,6 +411,7 @@ const navItems = computed(() => {
     { key: 'terracotta', label: t('app.navMultiplayer'), view: 'terracotta', icon: navIcons['terracotta'] },
     { key: 'music', label: t('app.navMusic'), view: 'music', icon: navIcons['music'] },
     { key: 'ai', label: t('app.navAi'), view: 'ai', icon: navIcons['ai'] },
+    // 实验室功能暂时隐藏，后续开发完成后再恢复入口
     { key: 'settings', label: t('app.navSettings'), view: 'settings', icon: navIcons['settings'] },
   ]
   // 按 sidebar_visible 配置过滤（默认显示；settings 永远显示）
@@ -396,6 +441,8 @@ function onNavScroll() {
 
 const activeIndex = computed(() => {
   return navItems.value.findIndex(item => {
+    // 带二级菜单的顶级项：展开项命中任一子 view 即视为激活
+    if (item.children?.some(c => c.view === currentView.value)) return true
     if (item.view !== currentView.value) return false
     // 插件视图按 pluginId 精确匹配（多个插件项时避免错位）
     if (item.view === 'plugin') return item.pluginId === currentPluginId.value
@@ -403,13 +450,47 @@ const activeIndex = computed(() => {
   })
 })
 
+/** 当前「实验室」激活的子页 id（地图 / litematica），用于二级菜单高亮 */
+const currentLabTab = ref<'map' | 'litematica' | null>(null)
+
+/** 实验室二级菜单项（带 id 供高亮判断） */
+const labChildren = computed(() => [
+  { id: 'map' as const, label: t('app.navLabMap'), icon: navIcons['map'] },
+  { id: 'litematica' as const, label: t('app.navLabLitematica'), icon: navIcons['litematica'] },
+])
+
+/** 二级侧边栏当前项索引（用于指示器定位） */
+const labActiveIndex = computed(() => {
+  const idx = labChildren.value.findIndex(c => c.id === currentLabTab.value)
+  return idx < 0 ? 0 : idx
+})
+
 const handleNavClick = (item: NavItem) => {
+  // 带二级菜单的顶级项：始终展开并进入实验室（不要收起，避免点一下就消失）
+  if (item.children?.length) {
+    labExpanded.value = true
+    currentView.value = 'lab'
+    currentLabTab.value = 'map'
+    return
+  }
+  let targetView = item.view
+  let targetTab: 'map' | 'litematica' | null = null
+  // 实验室子项：按 label 匹配，命中则留在二级栏内
+  const labChild = labChildren.value.find(c => c.label === item.label)
+  if (labChild) {
+    targetTab = labChild.id
+    targetView = 'lab'
+  } else {
+    // 点击非实验室项时收起二级侧边栏，避免它卡在右侧
+    labExpanded.value = false
+  }
   if (item.view === 'plugin' && item.pluginId) {
     currentPluginId.value = item.pluginId
     currentView.value = 'plugin'
     return
   }
-  currentView.value = item.view
+  if (targetTab) currentLabTab.value = targetTab
+  currentView.value = targetView ?? 'home'
   if (item.view === 'version') {
     nextTick(() => {
       if (versionSelectorRef.value) {
@@ -472,7 +553,7 @@ async function syncTouchBar() {
     .filter(([key]) => sidebarVisible.value[key] !== false)
     .map(([, action]) => action)
   try {
-    const { touchbarUpdateActiveItems } = await import('./utils/tauri')
+    const { touchbarUpdateActiveItems } = await import('./utils/tauri.ts')
     await touchbarUpdateActiveItems(visible)
   } catch {}
 }
@@ -523,7 +604,7 @@ const bgMediaUrl = computed(() => themeImageUrl())
 const bgShouldPlay = computed(() => {
   if (bgMediaKind.value !== 'video') return false
   if (prefersReducedMotion.value) return false
-  if (bgPauseOnBlur.value && !windowFocused.value) return false
+  if (bgPauseDueToVisibility.value) return false
   return true
 })
 
@@ -598,6 +679,14 @@ const themeStyle = computed(() => {
     '--border-color': borderColor.value,
     '--header-bg': headerBg.value,
     '--card-bg': cardBg.value,
+    // 行/卡片悬停色：必须跟随主题，不能落下深色兜底（浅色主题下会变成深底黑字）
+    '--row-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.045)',
+    '--card-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.045)',
+    // 低对比强调底：用于选中项、用户消息气泡等，文字仍用 --text-color 保证可读
+    '--accent-soft': (() => {
+      const { r, g, b } = hexToRgb(accentColor.value)
+      return `rgba(${r}, ${g}, ${b}, ${isDarkTheme.value ? 0.26 : 0.14})`
+    })(),
     '--indicator-bg': indicatorBg.value,
     '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : '#b3b3b3',
     '--progress-fill': accentColor.value,
@@ -673,24 +762,49 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 
     <div class="main-content">
       <aside class="sidebar">
-        <div class="nav-indicator" :style="{ transform: `translateY(${activeIndex * 62 + 12 - navScrollTop}px)` }"></div>
+        <div class="nav-indicator" :style="{ transform: `translateY(${activeIndex * 60 + 8 - navScrollTop}px)` }"></div>
         <nav class="nav-menu" ref="navMenuRef" @scroll="onNavScroll">
-          <button
+          <!-- 顶级项 -->
+          <div
             v-for="item in navItems"
             :key="item.label"
-            class="nav-item"
-            @click="handleNavClick(item)"
+            class="nav-item-wrapper"
           >
-            <span v-if="item.icon" class="nav-icon" v-html="item.icon"></span>
-            <span class="nav-label" :class="{ 'nav-label-small': item.view === 'version' }">{{ item.label }}</span>
-          </button>
+            <button
+              class="nav-item"
+              :class="{ 'nav-item-active': item.children ? item.children.some(c => c.view === currentView) : item.view === currentView }"
+              @click="handleNavClick(item)"
+            >
+              <span v-if="item.icon" class="nav-icon" v-html="item.icon"></span>
+              <span class="nav-label" :class="{ 'nav-label-small': item.view === 'version' }">{{ item.label }}</span>
+            </button>
+          </div>
         </nav>
         </aside>
 
-      <section class="content-area">
+      <section class="content-area" :class="{ 'has-secondary': labExpanded }">
+        <!-- 二级侧边栏（实验室展开时并排显示） -->
+        <div v-if="labExpanded" class="secondary-sidebar">
+          <div class="secondary-indicator" :style="{ transform: `translateY(${labActiveIndex * 62 + 8}px)` }"></div>
+          <button
+            v-for="child in labChildren"
+            :key="child.id"
+            class="secondary-item"
+            :class="{ active: currentLabTab === child.id }"
+            @click="handleNavClick(child)"
+          >
+            <span class="secondary-icon" v-html="child.icon"></span>
+            <span class="secondary-label">{{ child.label }}</span>
+          </button>
+        </div>
+        <div class="secondary-content">
         <HomeView v-if="currentView === 'home'" ref="homeViewRef" :initial-version="homeSelectedVersion" @launch-state="handleLaunchState" />
         <VersionSelector v-else-if="currentView === 'version'" ref="versionSelectorRef" @select="selectVersionToHome" />
-        <DownloadView v-else-if="currentView === 'download'" @download-request="navigateToConfig" />
+        <DownloadView
+          v-else-if="currentView === 'download'"
+          @download-request="navigateToConfig"
+          @install-modpack="openModpackInstaller"
+        />
         <DownloadConfigView 
           v-else-if="currentView === 'download-config'" 
           :version="selectedVersionForConfig"
@@ -707,6 +821,8 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
           :plugin-id="currentPluginId"
           :plugin-name="pluginNameOf(currentPluginId)"
         />
+        <LabView v-else-if="currentView === 'lab'" :tab="currentLabTab" />
+      </div>
       </section>
     </div>
 
@@ -952,10 +1068,107 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
   flex-shrink: 0;
 }
 .nav-menu::before {
-  height: 6px; /* 顶部留白（已缩小），避免 indicator 顶格 */
+  height: 6px; /* 顶部留白，避免 indicator 顶格 */
 }
 .nav-menu::after {
-  height: 16px; /* 底部缓冲 */
+  height: 14px; /* 底部缓冲 */
+}
+
+.nav-item-wrapper {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.nav-item-active .nav-icon {
+  opacity: 1;
+}
+
+/* 二级侧边栏（实验室）—— 与主栏同源顶部留白，indicator 起点与主栏对齐 */
+.secondary-sidebar {
+  width: 60px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 0 0;
+  border-right: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
+  box-sizing: border-box;
+  position: relative;
+}
+.secondary-sidebar::before {
+  content: '';
+  display: block;
+  flex-shrink: 0;
+  height: 6px; /* 与主栏 nav-menu::before 相同的顶部留白 */
+}
+
+.secondary-indicator {
+  position: absolute;
+  top: 0;
+  left: 5px;
+  width: 50px;
+  height: 50px;
+  border-radius: 10px;
+  background: var(--indicator-bg);
+  transition: transform 0.4s cubic-bezier(0.34, 1.2, 0.64, 1);
+  pointer-events: none;
+}
+
+.secondary-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 50px;
+  height: 58px;
+  margin-bottom: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  cursor: pointer;
+  position: relative;
+  z-index: 1;
+  transition: transform 100ms ease;
+}
+
+.secondary-item:active {
+  transform: scale(0.95);
+}
+
+.secondary-icon {
+  width: 26px;
+  height: 26px;
+  display: block;
+  color: var(--text-color);
+  margin-bottom: 4px;
+}
+
+.secondary-icon svg,
+.secondary-icon :deep(svg) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 二级侧边栏图标统一跟随主题色 */
+.secondary-icon svg path,
+.secondary-icon :deep(svg path) {
+  fill: currentColor;
+}
+
+.secondary-label {
+  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
+  font-size: 11px;
+  line-height: 12px;
+  color: var(--text-color);
+  white-space: nowrap;
+}
+
+.secondary-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
 }
 
 .nav-item {
@@ -964,7 +1177,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
   align-items: center;
   justify-content: center;
   width: 50px;
-  height: 58px;
+  height: 56px;
   padding: 0;
   background: none;
   border: none;
@@ -996,6 +1209,11 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
   display: block;
 }
 
+.nav-icon :deep(svg path),
+.nav-icon svg path {
+  fill: currentColor;
+}
+
 .nav-label {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
   font-size: 11px;
@@ -1015,7 +1233,9 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
 }
 
 .content-area {
-  flex: 1;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
   display: flex;
 }
 
