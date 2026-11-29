@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
 import ColorPicker from './ColorPicker.vue'
@@ -9,20 +9,25 @@ import {
   getConfig,
   saveConfig,
   skinDataUrl,
+  getDefaultSkin,
   saveSkinPng,
   saveOfflineSkin,
   saveCslLocalSkin,
   uploadMinecraftSkin,
 } from '../utils/tauri.ts'
 
-type Tool = 'pencil' | 'eraser' | 'picker' | 'fill'
+type Tool = 'pencil' | 'eraser' | 'picker' | 'fill' | 'face'
 
 const { t } = useI18n()
 const canvas = ref<HTMLCanvasElement | null>(null)
+const guideCanvas = ref<HTMLCanvasElement | null>(null)
 const tool = ref<Tool>('pencil')
 const color = ref('#3B82C4')
 const alpha = ref(255)
 const showGrid = ref(true)
+const showOuter = ref(true)
+const editMode = ref<'3d' | '2d'>('3d')
+const paintLayer = ref<'inner' | 'outer'>('inner')
 const variant = ref<'classic' | 'slim'>(
   localStorage.getItem('lumia-lab-skin-variant') === 'slim' ? 'slim' : 'classic',
 )
@@ -30,6 +35,7 @@ const previewSrc = ref(defaultSkin)
 const status = ref('')
 const busy = ref(false)
 const currentSrc = ref(defaultSkin)
+const baseSrc = ref(defaultSkin)
 const undoStack = ref<string[]>([])
 const redoStack = ref<string[]>([])
 const pointerDown = ref(false)
@@ -102,7 +108,7 @@ function scheduleDraft() {
   saveTimer = setTimeout(() => {
     if (!canvas.value) return
     try {
-      localStorage.setItem('lumia-lab-skin-draft', canvas.value.toDataURL('image/png'))
+      localStorage.setItem('lumia-lab-skin-draft-v2', canvas.value.toDataURL('image/png'))
     } catch {
       // 存储空间不足时忽略草稿
     }
@@ -176,6 +182,69 @@ function floodFill(p: { x: number; y: number }) {
     stack.push({ x: x + 1, y }, { x: x - 1, y }, { x, y: y + 1 }, { x, y: y - 1 })
   }
   c.putImageData(image, 0, 0)
+}
+
+function drawGuides() {
+  const el = guideCanvas.value
+  if (!el) return
+  const c = el.getContext('2d')
+  if (!c) return
+  c.clearRect(0, 0, 64, 64)
+  if (!showOuter.value) return
+  c.strokeStyle = 'rgba(11, 99, 206, 0.8)'
+  c.lineWidth = 0.7
+  const regions = [
+    [32, 0, 32, 16],
+    [16, 32, 24, 16],
+    [40, 32, 16, 16],
+    [0, 32, 16, 16],
+    [0, 48, 16, 16],
+    [48, 48, 16, 16],
+  ]
+  for (const [x, y, w, h] of regions) c.strokeRect(x + 0.35, y + 0.35, w - 0.7, h - 0.7)
+}
+
+function on3DPaintStart() {
+  pushUndo(snapshot())
+}
+
+function on3DPaint(x: number, y: number) {
+  const c = ctx()
+  if (!c) return
+  if (tool.value === 'picker') {
+    const pixel = c.getImageData(x, y, 1, 1).data
+    if (pixel[3] === 0) return
+    color.value = '#' + [pixel[0], pixel[1], pixel[2]].map((v) => v.toString(16).padStart(2, '0')).join('')
+    alpha.value = pixel[3]
+    tool.value = 'pencil'
+    return
+  }
+  if (tool.value === 'eraser') c.clearRect(x, y, 1, 1)
+  else {
+    c.fillStyle = rgba()
+    c.fillRect(x, y, 1, 1)
+  }
+  schedulePreview()
+  scheduleDraft()
+}
+
+function on3DPaintEnd() {
+  scheduleDraft()
+}
+
+function onFacePicked(face: string) {
+  status.value = `${t('lab.skinFaceSelected')}: ${face}`
+  tool.value = 'pencil'
+}
+
+function selectTool(next: Tool) {
+  if (next === 'fill') editMode.value = '2d'
+  tool.value = next
+}
+
+function setMode(mode: '3d' | '2d') {
+  editMode.value = mode
+  if (mode === '3d' && tool.value === 'fill') tool.value = 'pencil'
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -253,6 +322,7 @@ async function loadImage(src: string) {
       c.drawImage(img, 0, 0)
       currentSrc.value = src
       updatePreview()
+      drawGuides()
       undoStack.value = []
       redoStack.value = []
       resolve()
@@ -267,12 +337,24 @@ async function loadInitial() {
     const config = await getConfig()
     if (config.offline_skin_path) {
       const src = await skinDataUrl(config.offline_skin_path)
+      baseSrc.value = src
       await loadImage(src)
       return
     }
   } catch {
-    // fall through to default
+    // fall through to Steve
   }
+  try {
+    const steve = await getDefaultSkin()
+    if (steve) {
+      baseSrc.value = steve
+      await loadImage(steve)
+      return
+    }
+  } catch {
+    // fall through to bundled fallback
+  }
+  baseSrc.value = defaultSkin
   await loadImage(defaultSkin)
 }
 
@@ -294,7 +376,8 @@ async function importSkin() {
 
 async function resetSkin() {
   try {
-    await loadImage(currentSrc.value)
+    localStorage.removeItem('lumia-lab-skin-draft-v2')
+    await loadImage(baseSrc.value)
     status.value = t('lab.skinResetDone')
   } catch (err) {
     status.value = err instanceof Error ? err.message : String(err)
@@ -325,7 +408,7 @@ async function applySkin() {
       }
       status.value = count > 0 ? t('lab.skinAppliedCsl', { count }) : t('lab.skinAppliedOffline')
     }
-    localStorage.setItem('lumia-lab-skin-draft', dataUrl)
+    localStorage.setItem('lumia-lab-skin-draft-v2', dataUrl)
     localStorage.setItem('lumia-lab-skin-variant', variant.value)
     dirty.value = false
     window.dispatchEvent(new CustomEvent('crystal-skin-updated'))
@@ -336,13 +419,17 @@ async function applySkin() {
   }
 }
 
+watch(showOuter, drawGuides)
+
 onMounted(async () => {
-  const draft = localStorage.getItem('lumia-lab-skin-draft')
-  try {
-    if (draft) await loadImage(draft)
-    else await loadInitial()
-  } catch {
-    await loadInitial()
+  await loadInitial()
+  const draft = localStorage.getItem('lumia-lab-skin-draft-v2')
+  if (draft) {
+    try {
+      await loadImage(draft)
+    } catch {
+      localStorage.removeItem('lumia-lab-skin-draft-v2')
+    }
   }
 })
 
@@ -351,7 +438,7 @@ onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
   if (canvas.value) {
     try {
-      localStorage.setItem('lumia-lab-skin-draft', canvas.value.toDataURL('image/png'))
+      localStorage.setItem('lumia-lab-skin-draft-v2', canvas.value.toDataURL('image/png'))
     } catch {
       // ignore storage failures
     }
@@ -363,15 +450,19 @@ onBeforeUnmount(() => {
   <div class="skin-editor">
     <div class="skin-toolbar">
       <div class="skin-tools">
-        <button :class="{ active: tool === 'pencil' }" @click="tool = 'pencil'">{{ t('lab.skinBrush') }}</button>
-        <button :class="{ active: tool === 'eraser' }" @click="tool = 'eraser'">{{ t('lab.skinEraser') }}</button>
-        <button :class="{ active: tool === 'picker' }" @click="tool = 'picker'">{{ t('lab.skinPicker') }}</button>
-        <button :class="{ active: tool === 'fill' }" @click="tool = 'fill'">{{ t('lab.skinFill') }}</button>
+        <button :class="{ active: editMode === '3d' }" @click="setMode('3d')">{{ t('lab.skin3D') }}</button>
+        <button :class="{ active: editMode === '2d' }" @click="setMode('2d')">{{ t('lab.skinFlat') }}</button>
+        <span class="skin-tool-sep"></span>
+        <button :class="{ active: tool === 'pencil' }" @click="selectTool('pencil')">{{ t('lab.skinBrush') }}</button>
+        <button :class="{ active: tool === 'eraser' }" @click="selectTool('eraser')">{{ t('lab.skinEraser') }}</button>
+        <button :class="{ active: tool === 'picker' }" @click="selectTool('picker')">{{ t('lab.skinPicker') }}</button>
+        <button :class="{ active: tool === 'fill' }" @click="selectTool('fill')">{{ t('lab.skinFill') }}</button>
+        <button :class="{ active: tool === 'face' }" @click="selectTool('face')">{{ t('lab.skinFace') }}</button>
       </div>
       <div class="skin-toolbar-actions">
         <button :disabled="!canUndo" @click="undo">{{ t('lab.skinUndo') }}</button>
         <button :disabled="!canRedo" @click="redo">{{ t('lab.skinRedo') }}</button>
-        <label class="skin-grid-toggle"><input v-model="showGrid" type="checkbox" />{{ t('lab.skinGrid') }}</label>
+        <label v-if="editMode === '2d'" class="skin-grid-toggle"><input v-model="showGrid" type="checkbox" />{{ t('lab.skinGrid') }}</label>
         <button @click="importSkin">{{ t('lab.skinImport') }}</button>
         <button @click="resetSkin">{{ t('lab.skinReset') }}</button>
       </div>
@@ -380,6 +471,10 @@ onBeforeUnmount(() => {
     <div class="skin-content">
       <aside class="skin-side">
         <div class="skin-color-label">{{ t('lab.skinColor') }}</div>
+        <div class="skin-layer-toggle">
+          <button :class="{ active: paintLayer === 'inner' }" @click="paintLayer = 'inner'">{{ t('lab.skinLayerInner') }}</button>
+          <button :class="{ active: paintLayer === 'outer' }" @click="paintLayer = 'outer'">{{ t('lab.skinLayerOuter') }}</button>
+        </div>
         <ColorPicker v-model="color" />
         <label class="skin-alpha">
           <span>{{ t('lab.skinAlpha') }}</span>
@@ -398,8 +493,24 @@ onBeforeUnmount(() => {
         <p class="skin-meta">{{ t('lab.skinSize') }} 64 × 64</p>
       </aside>
 
-      <section class="skin-canvas-wrap">
-        <div class="skin-canvas-box">
+      <section class="skin-main">
+        <div v-show="editMode === '3d'" class="skin-3d-box">
+          <SkinPreview3D
+            :src="previewSrc"
+            :show-outer="showOuter"
+            :paint-mode="tool !== 'face' && tool !== 'fill'"
+            :face-mode="tool === 'face'"
+            :layer="paintLayer"
+            :paint-color="color"
+            :paint-alpha="alpha"
+            :paint-erase="tool === 'eraser'"
+            @paint-start="on3DPaintStart"
+            @paint="on3DPaint"
+            @paint-end="on3DPaintEnd"
+            @picked="onFacePicked"
+          />
+        </div>
+        <div v-show="editMode === '2d'" class="skin-canvas-box">
           <canvas
             ref="canvas"
             width="64"
@@ -410,15 +521,18 @@ onBeforeUnmount(() => {
             @pointerup="onPointerUp"
             @pointercancel="onPointerUp"
           ></canvas>
+          <canvas ref="guideCanvas" width="64" height="64" class="skin-guides"></canvas>
           <div v-if="showGrid" class="skin-grid"></div>
         </div>
+        <p class="skin-hint">{{ editMode === '3d' ? t('lab.skin3DHint') : t('lab.skin2DHint') }}</p>
         <p v-if="status" class="skin-status">{{ status }}</p>
       </section>
 
       <aside class="skin-preview-panel">
-        <div class="skin-preview-box">
-          <SkinPreview3D :src="previewSrc" />
+        <div class="skin-texture-box">
+          <img :src="previewSrc" alt="" />
         </div>
+        <label class="skin-grid-toggle"><input v-model="showOuter" type="checkbox" />{{ t('lab.skinOuter') }}</label>
         <label class="skin-variant">
           <span>{{ t('lab.skinVariant') }}</span>
           <select v-model="variant">
@@ -508,6 +622,18 @@ onBeforeUnmount(() => {
 }
 
 .skin-color-label { color: var(--label-color); font-size: 11px; }
+.skin-layer-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.skin-layer-toggle button {
+  min-height: 26px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--label-color);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.skin-layer-toggle button.active { background: var(--accent-color); border-color: var(--accent-color); color: var(--accent-text-color); }
 .skin-alpha { display: flex; flex-direction: column; gap: 5px; color: var(--label-color); font-size: 11px; }
 .skin-alpha input { width: 100%; accent-color: var(--accent-color); }
 
@@ -539,17 +665,34 @@ onBeforeUnmount(() => {
 
 .skin-meta { margin: 0; color: var(--label-color); font-family: ui-monospace, monospace; font-size: 10px; }
 
-.skin-canvas-wrap {
+.skin-main {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  align-items: stretch;
+  gap: 8px;
   min-width: 0;
+}
+
+.skin-3d-box {
+  height: min(52vh, 440px);
+  min-height: 320px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+.skin-tool-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border-color);
 }
 
 .skin-canvas-box {
   position: relative;
   width: min(100%, 420px);
+  margin: 0 auto;
   aspect-ratio: 1;
   border: 1px solid var(--border-color);
   border-radius: 8px;
@@ -566,6 +709,15 @@ onBeforeUnmount(() => {
   touch-action: none;
 }
 
+.skin-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+
 .skin-grid {
   position: absolute;
   inset: 0;
@@ -574,6 +726,14 @@ onBeforeUnmount(() => {
     linear-gradient(to right, rgba(17, 24, 39, 0.12) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(17, 24, 39, 0.12) 1px, transparent 1px);
   background-size: calc(100% / 64) calc(100% / 64);
+}
+
+.skin-hint {
+  margin: 0;
+  color: var(--label-color);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  text-align: center;
 }
 
 .skin-status {
@@ -585,6 +745,22 @@ onBeforeUnmount(() => {
 }
 
 .skin-preview-panel { align-items: stretch; }
+.skin-texture-box {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+.skin-texture-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
 .skin-preview-box {
   height: 260px;
   border: 1px solid var(--border-color);
@@ -621,7 +797,6 @@ onBeforeUnmount(() => {
 
 @media (max-width: 820px) {
   .skin-content { grid-template-columns: 1fr; }
-  .skin-canvas-wrap { order: -1; }
   .skin-preview-box { height: 300px; }
 }
 </style>

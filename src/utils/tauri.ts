@@ -252,6 +252,11 @@ export async function resetMinecraftSkin(): Promise<void> {
   await invoke('reset_minecraft_skin')
 }
 
+/** 实验室：读取 Crystal 客户端 jar 里的默认 Steve 皮肤 */
+export async function getDefaultSkin(): Promise<string> {
+  return await invoke('get_default_skin')
+}
+
 /** 实验室：保存编辑后的 PNG data URL 为皮肤文件 */
 export async function saveSkinPng(dataUrl: string): Promise<string> {
   return await invoke('save_skin_png', { dataUrl })

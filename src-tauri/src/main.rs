@@ -9826,6 +9826,33 @@ fn parse_litematic(path: String) -> Result<litematic::LitematicaPreview, String>
     litematic::parse(std::path::Path::new(&path))
 }
 
+/// 实验室：从 Crystal 自己客户端 jar 里的默认 Steve 皮肤。
+#[tauri::command]
+fn get_default_skin() -> Result<String, String> {
+    use std::io::Read;
+    use base64::Engine;
+    let Some(jar_path) = litematic::find_client_jar(&default_game_dir()) else {
+        return Ok(String::new());
+    };
+    let file = std::fs::File::open(jar_path).map_err(|e| format!("读取客户端 jar 失败: {}", e))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("打开客户端 jar 失败: {}", e))?;
+    for path in [
+        "assets/minecraft/textures/entity/player/wide/steve.png",
+        "assets/minecraft/textures/entity/player/wide/alex.png",
+        "assets/minecraft/textures/entity/steve.png",
+        "assets/minecraft/textures/entity/alex.png",
+    ] {
+        let Ok(mut entry) = zip.by_name(path) else { continue };
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+            continue;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Ok(format!("data:image/png;base64,{}", b64));
+    }
+    Ok(String::new())
+}
+
 /// 离线模式：把皮肤写入每个已安装版本的 CustomSkinLoader 本地皮肤目录。
 /// 只写皮肤文件，不安装/修改 CustomSkinLoader 模组。
 /// 返回写入成功的版本数量。
@@ -11118,6 +11145,7 @@ fn main() {
             save_offline_skin,
             skin_data_url,
             save_skin_png,
+            get_default_skin,
             save_csl_local_skin,
             parse_litematic,
             get_block_textures,

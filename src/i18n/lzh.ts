@@ -137,6 +137,16 @@ export const lzh = {
     saveFailed: '存之未成：{msg}',
   },
   lab: {
+    skin3D: '三維之模',
+    skinFlat: '平面之貼',
+    skinFace: '擇面',
+    skin3DHint: '左鍵直畫，右鍵曳轉；難畫之面以「擇面」正其視。',
+    skin2DHint: '畫於平面之貼。',
+    skinFaceSelected: '已擇其面',
+
+    skinOuter: '三維之外',
+    skinLayerInner: '內',
+    skinLayerOuter: '外',
     skinBrush: '筆',
     skinEraser: '拭',
     skinPicker: '取色',
