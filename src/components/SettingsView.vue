@@ -435,7 +435,7 @@ async function applySkin() {
   skinUploading.value = true
   skinError.value = ''
   try {
-    if (msUuid.value) {
+    if (skinIsOnline.value) {
       await uploadMinecraftSkin(skinFilePath.value, skinVariant.value)
       toast(t('settings.skinUploaded'), 'success')
     } else {
@@ -448,8 +448,11 @@ async function applySkin() {
       if (writeCslSkin.value) {
         try {
           cslCount = await saveCslLocalSkin(dest)
-        } catch {
-          cslCount = 0
+          if (cslCount === 0) {
+            skinError.value = t('settings.skinCslNone')
+          }
+        } catch (err) {
+          skinError.value = err instanceof Error ? err.message : String(err)
         }
       }
       toast(cslCount > 0 ? t('settings.skinSavedCsl', { count: cslCount }) : t('settings.skinSaved'), 'success')
