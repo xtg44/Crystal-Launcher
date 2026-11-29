@@ -7,7 +7,7 @@
 **跨平台 Minecraft 启动器** · Tauri 2 + Rust + Vue 3
 
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4c6ef5?style=flat-square)](#下载安装)
-[![Version](https://img.shields.io/badge/version-1.0.0-e94560?style=flat-square)](#下载安装)
+[![Version](https://img.shields.io/badge/version-1.2.0-e94560?style=flat-square)](#下载安装)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -74,7 +74,7 @@ Crystal Launcher 是一个用 **Rust + Tauri 2** 构建的轻量跨平台 Minecr
 | macOS 10.15+ | `.dmg`（Apple Silicon / Intel） |
 | Linux x64 | `.deb`（Debian / Ubuntu，GitHub Releases 下载） |
 
-> **v1.0 正式版**已发布（2026-10-24），欢迎反馈问题。
+> **v1.2 正式版**已发布（2026-11-28），欢迎反馈问题。
 
 > **说明**：游戏本体文件由启动器在安装版本时从 Mojang 官方源（及 BMCLAPI 镜像）按需下载，
 > 安装包本身不包含、也不分发任何游戏文件。
