@@ -154,6 +154,9 @@ pub struct AppConfig {
     /// 离线模式使用的启动器头像皮肤（仅启动器显示；游戏内仍由 Minecraft 决定）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_skin_path: Option<String>,
+    /// 用户当前选择的离线模式（即使已登录正版也保留，用于页面切换后保持状态）
+    #[serde(default)]
+    pub prefer_offline: bool,
 }
 
 fn default_true() -> bool {
@@ -224,6 +227,7 @@ impl Default for AppConfig {
             theme_color: None,
             header_color: None,
             offline_skin_path: None,
+            prefer_offline: false,
         }
     }
 }
@@ -8551,6 +8555,8 @@ async fn launch_game(
     max_memory: Option<u32>,
     // 当前界面语言（前端 resolveLocale 之后的结果）；缺省时退回配置文件里的偏好
     locale: Option<String>,
+    // 用户在界面上明确选择的离线模式（即使已登录正版也优先）
+    offline: Option<bool>,
     app_handle: tauri::AppHandle,
     window: Window,
 ) -> Result<(), String> {
@@ -8583,8 +8589,9 @@ async fn launch_game(
     eprintln!("界面语言 '{}' → 游戏内 lang:{}", ui_locale, mc_lang);
 
     // ===== 合规检查：离线模式仅限中国大陆 IP 或曾正版启动过（Mojang 许可条款） =====
-    // 判定标准与下方认证参数一致：未登录正版（无 ms_uuid / ms_access_token）即为离线启动
-    let is_offline = config.ms_uuid.is_none() && config.ms_access_token.is_none();
+    // 界面显式选择离线时优先；否则未登录正版（无 ms_uuid / ms_access_token）视为离线。
+    let force_offline = offline.unwrap_or(false);
+    let is_offline = force_offline || (config.ms_uuid.is_none() && config.ms_access_token.is_none());
     if is_offline {
         // 地区判定：查 IP 成功则持久化最近一次结果，断网则回落到 known_mainland
         let is_mainland = match ip_region {
@@ -8616,8 +8623,16 @@ async fn launch_game(
 
     // ===== 离线/正版认证参数 =====
     // 离线模式：accessToken 用 uuid 而非 "null"，否则 Minecraft 会进入 demo 试玩版（PCL2 做法）
-    let auth_uuid = config.ms_uuid.clone().unwrap_or_else(|| offline_uuid(&username));
-    let auth_access_token = config.ms_access_token.clone().unwrap_or(auth_uuid.clone());
+    let auth_uuid = if is_offline {
+        offline_uuid(&username)
+    } else {
+        config.ms_uuid.clone().unwrap_or_else(|| offline_uuid(&username))
+    };
+    let auth_access_token = if is_offline {
+        auth_uuid.clone()
+    } else {
+        config.ms_access_token.clone().unwrap_or_else(|| auth_uuid.clone())
+    };
     // 与 PCL 等启动器一致：离线账户同样使用 msa。现代版本会据此解释
     // 启动参数；mojang 会造成不兼容的账号状态。
     let auth_user_type = "msa";

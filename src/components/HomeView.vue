@@ -151,6 +151,7 @@ async function handleLaunch() {
       version: selectedVersion.value,
       username: displayName.value.trim(),
       locale: currentLocale(),
+      offline: !isOnline.value,
     })
   } catch (err: any) {
     toast(t('home.launchFailed', { msg: String(err) }), 'error')
@@ -169,8 +170,19 @@ async function saveUsername() {
   }
 }
 
+async function saveAccountMode(offline: boolean) {
+  try {
+    const config = await getConfig()
+    config.prefer_offline = offline
+    await saveConfig(config)
+  } catch (err) {
+    console.error('保存账号模式失败:', err)
+  }
+}
+
 function onOnlineClick() {
   isOnline.value = true
+  void saveAccountMode(false)
   // 未登录且不在轮询中时发起登录（失败后再次点击也可重试）
   if (!isLoggedIn.value && authStep.value !== 'polling') {
     startLogin()
@@ -196,6 +208,13 @@ function onOfflineClick() {
     return
   }
   isOnline.value = false
+  void saveAccountMode(true)
+}
+
+async function onLogoutClick() {
+  await handleLogout()
+  isOnline.value = false
+  void saveAccountMode(true)
 }
 
 watch(username, () => {
@@ -208,6 +227,7 @@ watch(username, () => {
 watch(authStep, (s) => {
   if (s === 'complete') {
     isOnline.value = true
+    void saveAccountMode(false)
   }
 })
 
@@ -225,6 +245,17 @@ onMounted(async () => {
   }
   if (!offlineAllowed.value) {
     isOnline.value = true
+  } else {
+    try {
+      const config = await getConfig()
+      if (config.prefer_offline === true) {
+        isOnline.value = false
+      } else if (isLoggedIn.value) {
+        isOnline.value = true
+      }
+    } catch {
+      // 读配置失败时保持默认
+    }
   }
   loadVersions()
   refreshOfflineSkinModel()
@@ -339,7 +370,7 @@ defineExpose({ handleLaunch, selectedVersion })
     <button
       v-if="isOnline && isLoggedIn"
       class="logout-btn"
-      @click="handleLogout"
+      @click="onLogoutClick"
     >
       {{ $t('home.logout') }}
     </button>

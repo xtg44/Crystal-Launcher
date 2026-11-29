@@ -114,6 +114,7 @@ async function handleLaunch(version: string) {
       version,
       username: config.username,
       locale: currentLocale(),
+      offline: config.prefer_offline === true,
     })
     console.log('launchGame 返回成功')
     toast(t('versionSelector.launchSuccess'), 'success')

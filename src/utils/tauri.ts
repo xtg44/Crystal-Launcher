@@ -78,6 +78,8 @@ export async function launchGame(params: {
   max_memory?: number
   /** 界面语言（zh-CN / lzh / en-flip …），后端据此设置游戏内语言 */
   locale?: string
+  /** 显式离线模式：即使已登录正版也使用离线 UUID */
+  offline?: boolean
 }): Promise<void> {
   return await invoke('launch_game', params)
 }

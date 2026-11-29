@@ -48,6 +48,7 @@ const headerFollowTheme = ref(true)
 
 // ===== Minecraft 皮肤 =====
 const msUuid = ref('')
+const preferOffline = ref(false)
 const offlineSkinPath = ref('')
 const skinFilePath = ref('')
 const skinVariant = ref<'classic' | 'slim'>('classic')
@@ -55,14 +56,14 @@ const skinUploading = ref(false)
 const skinError = ref('')
 const writeCslSkin = ref(true)
 const skinBust = ref(Date.now())
-const skinIsOnline = computed(() => !!msUuid.value)
+const skinIsOnline = computed(() => !!msUuid.value && !preferOffline.value)
 const skinVariantOptions = computed(() => [
   { value: 'classic', label: t('settings.skinClassic') },
   { value: 'slim', label: t('settings.skinSlim') },
 ])
 const skinPreviewUrl = computed(() => {
   if (skinFilePath.value) return convertFileSrc(skinFilePath.value)
-  if (msUuid.value) {
+  if (msUuid.value && !preferOffline.value) {
     return `https://visage.surgeplay.com/face/128/${msUuid.value}?t=${skinBust.value}`
   }
   if (offlineSkinPath.value) return convertFileSrc(offlineSkinPath.value)
@@ -202,6 +203,7 @@ async function loadConfig() {
     autoRestartUpdate.value = config.auto_restart_update === true
     javaArgs.value = (config.java_args as string) || ''
     msUuid.value = (config.ms_uuid as string) || ''
+    preferOffline.value = config.prefer_offline === true
     offlineSkinPath.value = (config.offline_skin_path as string) || ''
     sidebarVisible.value = (config.sidebar_visible as Record<string, boolean>) || {}
     // 恢复自定义背景/主题色
