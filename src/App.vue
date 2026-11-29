@@ -470,7 +470,10 @@ const navItems = computed(() => {
     { key: 'terracotta', label: t('app.navMultiplayer'), view: 'terracotta', icon: navIcons['terracotta'] },
     { key: 'music', label: t('app.navMusic'), view: 'music', icon: navIcons['music'] },
     { key: 'ai', label: t('app.navAi'), view: 'ai', icon: navIcons['ai'] },
-    // 实验室功能暂时隐藏，后续开发完成后再恢复入口
+    // 实验室入口只在开发模式显示，正式构建暂时不暴露
+    ...(import.meta.env.DEV
+      ? [{ key: 'lab', label: t('app.navLab'), icon: navIcons['lab'], children: labChildren.value.map(c => ({ label: c.label, view: 'lab' as const, icon: c.icon })) }]
+      : []),
     { key: 'settings', label: t('app.navSettings'), view: 'settings', icon: navIcons['settings'] },
   ]
   // 按 sidebar_visible 配置过滤（默认显示；settings 永远显示）

@@ -182,6 +182,25 @@ export async function saveOfflineSkin(sourcePath: string): Promise<string> {
   return await invoke('save_offline_skin', { sourcePath })
 }
 
+export interface LitematicaPreview {
+  name: string
+  author: string
+  description: string
+  size: [number, number, number]
+  regionCount: number
+  paletteSize: number
+  blockCount: number
+  width: number
+  height: number
+  /** 0xAARRGGBB */
+  pixels: number[]
+}
+
+/** 实验室：解析 .litematic 顶层结构和俯视预览 */
+export async function parseLitematic(path: string): Promise<LitematicaPreview> {
+  return await invoke('parse_litematic', { path })
+}
+
 /** 离线模式：清除自定义头像和 CSL 本地皮肤文件 */
 export async function clearOfflineSkin(): Promise<void> {
   await invoke('clear_offline_skin')

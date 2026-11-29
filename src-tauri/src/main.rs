@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod litematic;
 mod lumi;
 mod music;
 mod plugins;
@@ -9766,6 +9767,12 @@ fn skin_data_url(path: String) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+/// 实验室：解析 .litematic，返回元数据与顶层俯视预览。
+#[tauri::command]
+fn parse_litematic(path: String) -> Result<litematic::LitematicaPreview, String> {
+    litematic::parse(std::path::Path::new(&path))
+}
+
 /// 离线模式：把皮肤写入每个已安装版本的 CustomSkinLoader 本地皮肤目录。
 /// 只写皮肤文件，不安装/修改 CustomSkinLoader 模组。
 /// 返回写入成功的版本数量。
@@ -11058,6 +11065,7 @@ fn main() {
             save_offline_skin,
             skin_data_url,
             save_csl_local_skin,
+            parse_litematic,
             clear_offline_skin,
             reset_minecraft_skin,
             upload_minecraft_skin,

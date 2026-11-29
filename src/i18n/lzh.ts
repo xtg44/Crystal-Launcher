@@ -136,6 +136,16 @@ export const lzh = {
     saveFailed: '存之未成：{msg}',
   },
   lab: {
+    openLitematic: '開 .litematic',
+    litematicLoading: '解析中…',
+    litematicHint: '開 .litematic 投影，觀其尺寸、方塊之數與頂層之預。',
+    litematicSize: '尺寸',
+    litematicBlocks: '方塊',
+    litematicPalette: '方塊之種',
+    litematicRegions: '區域',
+    litematicPreview: '頂層之預',
+    litematicFirstRegion: '多區之投影，今唯預其首區。',
+
     mapComingSoon: '輿圖之能，方興未艾',
     litematicaComingSoon: '結構之功，方興未艾',
   },

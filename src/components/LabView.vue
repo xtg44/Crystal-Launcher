@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import LitematicaView from './LitematicaView.vue'
 
 const props = defineProps<{ tab?: 'map' | 'litematica' | null }>()
 const { t } = useI18n()
@@ -15,8 +16,9 @@ const title = computed(() =>
     <header class="lab-header">
       <h1 class="lab-title">{{ title }}</h1>
     </header>
-    <div class="lab-body">
-      <p class="lab-empty">{{ props.tab === 'litematica' ? t('lab.litematicaComingSoon') : t('lab.mapComingSoon') }}</p>
+    <div class="lab-body" :class="{ 'lab-body-fill': props.tab === 'litematica' }">
+      <LitematicaView v-if="props.tab === 'litematica'" />
+      <p v-else class="lab-empty">{{ t('lab.mapComingSoon') }}</p>
     </div>
   </div>
 </template>
@@ -49,6 +51,12 @@ const title = computed(() =>
   align-items: center;
   justify-content: center;
   min-height: 0;
+}
+
+.lab-body-fill {
+  align-items: stretch;
+  justify-content: stretch;
+  overflow: hidden;
 }
 
 .lab-empty {
