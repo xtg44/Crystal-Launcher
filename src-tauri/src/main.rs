@@ -9661,6 +9661,54 @@ async fn save_offline_skin(source_path: String) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// 离线模式：把皮肤写入每个已安装版本的 CustomSkinLoader 本地皮肤目录。
+/// 需要用户自行安装万用皮肤补丁（CustomSkinLoader）；这里只负责准备文件。
+/// 返回写入成功的版本数量。
+#[tauri::command]
+async fn save_csl_local_skin(app_handle: tauri::AppHandle, source_path: String) -> Result<usize, String> {
+    let bytes = fs::read(&source_path).map_err(|e| format!("读取皮肤文件失败: {}", e))?;
+    validate_skin_png(&bytes)?;
+
+    let username = {
+        let state = app_handle.state::<AppState>();
+        let cfg = state.config.lock().await;
+        cfg.username.trim().to_string()
+    };
+    if username.is_empty() {
+        return Err("请先填写离线用户名".to_string());
+    }
+    let safe_name = username
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { '_' } else { c })
+        .collect::<String>();
+
+    let game_dir = get_game_dir(&app_handle).await;
+    let versions_dir = game_dir.join("versions");
+    let entries = fs::read_dir(&versions_dir).map_err(|e| format!("读取版本目录失败: {}", e))?;
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = match dir.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n,
+            None => continue,
+        };
+        if !dir.join(format!("{}.json", name)).is_file() {
+            continue;
+        }
+        let skin_dir = dir.join("CustomSkinLoader").join("LocalSkin").join("skins");
+        if fs::create_dir_all(&skin_dir).is_err() {
+            continue;
+        }
+        if fs::write(skin_dir.join(format!("{}.png", safe_name)), &bytes).is_ok() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// 正版账号：把皮肤上传到 Minecraft 服务，游戏内立即生效。
 #[tauri::command]
 async fn upload_minecraft_skin(
@@ -10839,6 +10887,7 @@ fn main() {
             import_background_media,
             remove_background_image,
             save_offline_skin,
+            save_csl_local_skin,
             upload_minecraft_skin,
             download_file,
         ])

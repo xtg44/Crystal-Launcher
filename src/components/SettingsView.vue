@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, uploadMinecraftSkin } from '../utils/tauri.ts'
+import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, saveCslLocalSkin, uploadMinecraftSkin } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
 import { resolveLocale, applyLocale } from '../i18n/index.ts'
 import { toast } from '../utils/toast.ts'
@@ -53,6 +53,7 @@ const skinFilePath = ref('')
 const skinVariant = ref<'classic' | 'slim'>('classic')
 const skinUploading = ref(false)
 const skinError = ref('')
+const writeCslSkin = ref(true)
 const skinBust = ref(Date.now())
 const skinIsOnline = computed(() => !!msUuid.value)
 const skinVariantOptions = computed(() => [
@@ -441,7 +442,15 @@ async function applySkin() {
       config.offline_skin_path = dest
       await saveConfig(config)
       offlineSkinPath.value = dest
-      toast(t('settings.skinSaved'), 'success')
+      let cslCount = 0
+      if (writeCslSkin.value) {
+        try {
+          cslCount = await saveCslLocalSkin(dest)
+        } catch {
+          cslCount = 0
+        }
+      }
+      toast(cslCount > 0 ? t('settings.skinSavedCsl', { count: cslCount }) : t('settings.skinSaved'), 'success')
     }
     skinBust.value = Date.now()
     window.dispatchEvent(new CustomEvent('crystal-skin-updated'))
@@ -813,6 +822,13 @@ function handleVersionClick(e: MouseEvent) {
                 {{ skinUploading ? t('settings.skinUploading') : t('settings.applySkin') }}
               </button>
             </div>
+            <div v-if="!skinIsOnline" class="skin-patch">
+              <label class="skin-patch-toggle">
+                <input type="checkbox" v-model="writeCslSkin" />
+                <span>{{ t('settings.skinPatchWrite') }}</span>
+              </label>
+              <div class="setting-hint">{{ t('settings.skinPatchHint') }}</div>
+            </div>
             <div v-if="skinFileName" class="setting-hint">{{ skinFileName }}</div>
             <div v-if="skinError" class="skin-error">{{ skinError }}</div>
           </div>
@@ -1137,6 +1153,22 @@ function handleVersionClick(e: MouseEvent) {
 .skin-apply:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.skin-patch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.skin-patch-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-color);
+  cursor: pointer;
+}
+.skin-patch-toggle input {
+  accent-color: var(--accent-color);
 }
 .skin-error {
   font-size: 12px;
