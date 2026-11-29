@@ -9,7 +9,7 @@ import {
   type ModSearchItem,
   type ModVersion,
 } from '../utils/tauri.ts'
-import { translateModQuery } from '../utils/modNames.ts'
+import { resolveModQuery } from '../utils/modNames.ts'
 import AppSelect from './AppSelect.vue'
 import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 
@@ -57,7 +57,7 @@ async function runSearch(resetPage = true) {
   hasMore.value = false
   try {
     const list = await searchModpacks({
-      query: translateModQuery(keyword.value.trim()),
+      query: await resolveModQuery(keyword.value.trim()),
       loader: loaderFilter.value,
       mcVersion: versionFilter.value,
       source: sourceFilter.value,

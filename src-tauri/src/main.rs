@@ -4365,6 +4365,56 @@ async fn install_mod(
     })
 }
 
+// ========== 3.10 搜索词翻译 ==========
+/// 把中文搜索词翻译成英文，供 Modrinth / CurseForge 搜索使用。
+/// 先由前端词典处理热门模组；这里只处理词典未命中的中文，失败时原样返回。
+#[tauri::command]
+async fn translate_mod_query(query: String) -> Result<String, String> {
+    let q = query.trim().to_string();
+    if q.is_empty() || !q.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return Ok(q);
+    }
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(v) = map.get(&q) {
+            return Ok(v.clone());
+        }
+    }
+
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair=zh-CN%7Cen",
+        url_encode(&q)
+    );
+    let client = match reqwest::Client::builder()
+        .user_agent("Crystal-Launcher/0.1")
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return Ok(q),
+    };
+    let text = match client.get(url).send().await {
+        Ok(resp) if resp.status().is_success() => resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["responseData"]["translatedText"].as_str().map(String::from))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() || text.eq_ignore_ascii_case(&q) || text.contains("MYMEMORY WARNING") {
+        return Ok(q);
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(q.clone(), text.clone());
+    }
+    Ok(text)
+}
+
 // ========== 3.10a 模组详情 / 版本列表 ==========
 
 #[derive(serde::Serialize)]
@@ -10849,6 +10899,7 @@ fn main() {
             search_mods,
             search_modpacks,
             check_mod_support,
+            translate_mod_query,
             install_mod,
             get_mod_detail,
             get_mod_versions,
