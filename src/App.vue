@@ -72,7 +72,7 @@ const currentPluginId = ref('')
 const labExpanded = ref(false)
 const pluginRegistry = ref<PluginInfo[]>([])
 const sidebarVisible = ref<Record<string, boolean>>({})
-const themeColor = ref('#C9DCE7')
+const themeColor = ref('#D4DEE3')
 /** 标题栏自定义颜色；null = 跟随主题 */
 const headerColor = ref<string | null>(localStorage.getItem('lumia-header-color') || null)
 const bgBlur = ref(Number(localStorage.getItem('lumia-bg-blur')) || 0)
@@ -343,15 +343,15 @@ function handleTouchBarAction(action: string) {
 onMounted(() => {
   const savedTheme = localStorage.getItem('lumia-theme')
   // 旧的近白色/纯白默认值迁移到更有存在感的水晶蓝；用户自己选的颜色保留
-  const oldLightDefaults = new Set(['', '#ffffff', '#EEF7FD', '#D6EDFA', '#B7DBF0'])
+  const oldLightDefaults = new Set(['', '#ffffff', '#EEF7FD', '#D6EDFA', '#B7DBF0', '#C9DCE7'])
   if (savedTheme && !oldLightDefaults.has(savedTheme)) {
     themeColor.value = savedTheme
   } else {
-    themeColor.value = '#C9DCE7'
-    localStorage.setItem('lumia-theme', '#C9DCE7')
+    themeColor.value = '#D4DEE3'
+    localStorage.setItem('lumia-theme', '#D4DEE3')
     getConfig().then((config) => {
       if (!config.theme_color || oldLightDefaults.has(config.theme_color)) {
-        config.theme_color = '#C9DCE7'
+        config.theme_color = '#D4DEE3'
         saveConfig(config).catch(() => {})
       }
     }).catch(() => {})
@@ -697,14 +697,14 @@ const isDarkTheme = computed(() => {
 })
 
 const textColor = computed(() => isDarkTheme.value ? '#ffffff' : '#1D2B36')
-const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(27, 68, 88, 0.22)')
+const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(30, 62, 76, 0.18)')
 const headerBg = computed(() => {
   if (headerColor.value) return headerColor.value
   if (isImageTheme.value) {
     return isDarkTheme.value ? 'rgba(10, 18, 26, 0.86)' : 'rgba(255, 255, 255, 0.78)'
   }
   // 跟随主体：由主体色推导标题栏，而不是写死一个相近的蓝色
-  return shadeHex(themeColor.value, isDarkTheme.value ? 1.18 : 0.94)
+  return shadeHex(themeColor.value, isDarkTheme.value ? 1.18 : 0.95)
 })
 const headerTextColor = computed(() => {
   if (!headerColor.value) return textColor.value
@@ -715,7 +715,7 @@ const cardBg = computed(() => {
   return isDarkTheme.value ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.58)'
 })
 const indicatorBg = computed(() => {
-  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(42, 106, 135, 0.15)'
+  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(58, 111, 130, 0.12)'
 })
 
 const panelBg = computed(() => {
@@ -738,7 +738,7 @@ const darkThemeBg = computed(() => {
 
 // 强调色
 /** 水晶蓝：取自 logo 的蓝灰色调，并提高饱和度用于按钮/进度条 */
-const CRYSTAL_BLUE = '#2A6A87'
+const CRYSTAL_BLUE = '#3A6F82'
 const accentColor = computed(() => isDarkTheme.value ? '#7CC4F5' : CRYSTAL_BLUE)
 
 const accentTextColor = computed(() => {
@@ -755,7 +755,7 @@ const themeStyle = computed(() => {
     '--header-text': headerTextColor.value,
     '--card-bg': cardBg.value,
     // 行/卡片悬停色：必须跟随主题，不能落下深色兜底（浅色主题下会变成深底黑字）
-    '--row-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(42, 106, 135, 0.09)',
+    '--row-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(58, 111, 130, 0.08)',
     '--card-hover': isDarkTheme.value ? 'rgba(255, 255, 255, 0.09)' : 'rgba(42, 106, 135, 0.09)',
     // 低对比强调底：用于选中项、用户消息气泡等，文字仍用 --text-color 保证可读
     '--accent-soft': (() => {
@@ -763,12 +763,12 @@ const themeStyle = computed(() => {
       return `rgba(${r}, ${g}, ${b}, ${isDarkTheme.value ? 0.26 : 0.16})`
     })(),
     '--indicator-bg': indicatorBg.value,
-    '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(27, 68, 88, 0.26)',
+    '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(30, 62, 76, 0.20)',
     '--progress-fill': accentColor.value,
-    '--input-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#F5FAFC',
-    '--button-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#B9CFDC',
-    '--button-active': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(42, 106, 135, 0.20)',
-    '--label-color': isDarkTheme.value ? 'rgba(255, 255, 255, 0.6)' : '#4F6674',
+    '--input-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#F7FAFB',
+    '--button-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#C9D6DD',
+    '--button-active': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(58, 111, 130, 0.18)',
+    '--label-color': isDarkTheme.value ? 'rgba(255, 255, 255, 0.6)' : '#526873',
     '--panel-bg': panelBg.value,
     '--popup-bg': isDarkTheme.value ? panelBg.value : '#ffffff',
     '--popup-shadow': isDarkTheme.value ? '0 16px 50px rgba(0, 0, 0, 0.5)' : '0 12px 40px rgba(0, 0, 0, 0.18)',
