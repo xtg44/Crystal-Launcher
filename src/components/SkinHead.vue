@@ -33,7 +33,7 @@ function applyHeadOnlyLayout() {
   const box = new THREE.Box3().setFromObject(skin.head)
   const center = box.getCenter(new THREE.Vector3())
   const dims = box.getSize(new THREE.Vector3())
-  const dist = ((dims.y / 2) / Math.tan((38 / 180 * Math.PI) / 2)) * 1.12
+  const dist = ((dims.y / 2) / Math.tan((38 / 180 * Math.PI) / 2)) * 0.82
   viewer.controls.target.copy(center)
   viewer.camera.position.set(center.x, center.y, center.z + dist)
   viewer.controls.update()
