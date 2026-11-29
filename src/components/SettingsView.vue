@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, saveCslLocalSkin, uploadMinecraftSkin } from '../utils/tauri.ts'
+import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, saveCslLocalSkin, uploadMinecraftSkin, clearOfflineSkin, resetMinecraftSkin } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
 import { resolveLocale, applyLocale } from '../i18n/index.ts'
 import { toast } from '../utils/toast.ts'
@@ -53,6 +53,7 @@ const offlineSkinPath = ref('')
 const skinFilePath = ref('')
 const skinVariant = ref<'classic' | 'slim'>('classic')
 const skinUploading = ref(false)
+const skinResetting = ref(false)
 const skinError = ref('')
 const writeCslSkin = ref(true)
 const skinBust = ref(Date.now())
@@ -467,6 +468,31 @@ async function applySkin() {
   }
 }
 
+async function resetSkin() {
+  if (skinUploading.value || skinResetting.value) return
+  skinResetting.value = true
+  skinError.value = ''
+  try {
+    if (skinIsOnline.value) {
+      await resetMinecraftSkin()
+    } else {
+      await clearOfflineSkin()
+      const config = await getConfig()
+      config.offline_skin_path = null
+      await saveConfig(config)
+      offlineSkinPath.value = ''
+    }
+    skinFilePath.value = ''
+    skinBust.value = Date.now()
+    window.dispatchEvent(new CustomEvent('crystal-skin-updated'))
+    toast(t('settings.skinResetDone'), 'success')
+  } catch (err) {
+    skinError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    skinResetting.value = false
+  }
+}
+
 /**
  * 挑一个背景媒体文件（图片 / GIF / 视频）。
  *
@@ -825,6 +851,13 @@ function handleVersionClick(e: MouseEvent) {
                 @click="applySkin"
               >
                 {{ skinUploading ? t('settings.skinUploading') : t('settings.applySkin') }}
+              </button>
+              <button
+                class="browse-btn"
+                :disabled="skinUploading || skinResetting"
+                @click="resetSkin"
+              >
+                {{ skinResetting ? t('settings.skinResetting') : t('settings.skinReset') }}
               </button>
             </div>
             <div v-if="!skinIsOnline" class="skin-patch">

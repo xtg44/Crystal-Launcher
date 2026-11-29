@@ -9814,6 +9814,69 @@ async fn save_csl_local_skin(app_handle: tauri::AppHandle, source_path: String) 
     Ok(count)
 }
 
+/// 离线模式：清除自定义头像与所有版本的 CSL 本地皮肤文件，恢复默认皮肤。
+#[tauri::command]
+async fn clear_offline_skin(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let username = {
+        let state = app_handle.state::<AppState>();
+        let cfg = state.config.lock().await;
+        cfg.username.trim().to_string()
+    };
+    let safe_name = username
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { '_' } else { c })
+        .collect::<String>();
+
+    let app_skin = app_data_dir().join("skins").join("offline.png");
+    let _ = fs::remove_file(app_skin);
+
+    let game_dir = get_game_dir(&app_handle).await;
+    if let Ok(entries) = fs::read_dir(game_dir.join("versions")) {
+        for entry in entries.flatten() {
+            let path = entry
+                .path()
+                .join("CustomSkinLoader")
+                .join("LocalSkin")
+                .join("skins")
+                .join(format!("{}.png", safe_name));
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 正版账号：重置 Minecraft 皮肤。
+#[tauri::command]
+async fn reset_minecraft_skin(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let token = {
+        let state = app_handle.state::<AppState>();
+        let cfg = state.config.lock().await;
+        cfg.ms_access_token.clone()
+    };
+    let token = token.ok_or_else(|| "请先登录 Microsoft 账号".to_string())?;
+    let client = reqwest::Client::builder()
+        .user_agent("Crystal-Launcher/0.1")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("创建上传客户端失败: {}", e))?;
+    let resp = client
+        .delete("https://api.minecraftservices.com/minecraft/profile/skins/active")
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("重置皮肤失败: {}", e))?;
+    if !resp.status().is_success() {
+        if resp.status().as_u16() == 401 {
+            return Err("登录已过期，请重新登录 Microsoft 账号".to_string());
+        }
+        return Err(format!("重置皮肤失败 (HTTP {})", resp.status().as_u16()));
+    }
+    Ok(())
+}
+
 /// 正版账号：把皮肤上传到 Minecraft 服务，游戏内立即生效。
 #[tauri::command]
 async fn upload_minecraft_skin(
@@ -10995,6 +11058,8 @@ fn main() {
             save_offline_skin,
             skin_data_url,
             save_csl_local_skin,
+            clear_offline_skin,
+            reset_minecraft_skin,
             upload_minecraft_skin,
             download_file,
         ])

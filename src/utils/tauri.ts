@@ -182,6 +182,16 @@ export async function saveOfflineSkin(sourcePath: string): Promise<string> {
   return await invoke('save_offline_skin', { sourcePath })
 }
 
+/** 离线模式：清除自定义头像和 CSL 本地皮肤文件 */
+export async function clearOfflineSkin(): Promise<void> {
+  await invoke('clear_offline_skin')
+}
+
+/** 正版账号：重置 Minecraft 皮肤 */
+export async function resetMinecraftSkin(): Promise<void> {
+  await invoke('reset_minecraft_skin')
+}
+
 /** 把本地皮肤读成 data URL，供 canvas/WebGL 使用 */
 export async function skinDataUrl(path: string): Promise<string> {
   return await invoke('skin_data_url', { path })
