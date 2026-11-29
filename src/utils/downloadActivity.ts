@@ -13,6 +13,8 @@ export const downloadActivity = reactive({
   stage: '',
   progress: 0,
   indeterminate: false,
+  status: 'idle' as 'idle' | 'downloading' | 'completed' | 'failed',
+  error: '',
 })
 
 let hideTimer: ReturnType<typeof setTimeout> | null = null
@@ -31,6 +33,8 @@ export function startDownloadActivity(label: string) {
   downloadActivity.stage = label
   downloadActivity.progress = 0
   downloadActivity.indeterminate = true
+  downloadActivity.status = 'downloading'
+  downloadActivity.error = ''
 }
 
 export function updateDownloadActivity(payload: any) {
@@ -49,6 +53,7 @@ export function finishDownloadActivity() {
   clearHideTimer()
   downloadActivity.progress = 100
   downloadActivity.indeterminate = false
+  downloadActivity.status = 'completed'
   hideTimer = setTimeout(() => {
     downloadActivity.visible = false
     downloadActivity.progress = 0
@@ -62,4 +67,5 @@ export function failDownloadActivity() {
   downloadActivity.visible = false
   downloadActivity.progress = 0
   downloadActivity.stage = ''
+  downloadActivity.status = 'failed'
 }

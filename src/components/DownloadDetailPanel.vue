@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { downloadGame, installModpack, listenDownloadProgress, type DownloadProgressPayload } from '../utils/tauri'
+import { downloadActivity } from '../utils/downloadActivity'
 
 const { t } = useI18n()
 
@@ -12,7 +13,7 @@ interface DownloadTask {
   loader: 'none' | 'fabric' | 'forge' | 'neoforge'
   loaderVersion: string
   installFabricApi: boolean
-  kind: 'game' | 'modpack' | 'launch'
+  kind: 'game' | 'modpack' | 'mod' | 'launch'
   packPath?: string
   customVersionName?: string
   progress: number
@@ -31,6 +32,8 @@ interface DownloadTask {
 
 const tasks = ref<DownloadTask[]>([])
 const activeDownloads = ref<Set<string>>(new Set())
+/** 模组 / 资源包 / 光影包 / 在线整合包文件下载对应的外部任务 id */
+const externalTaskId = ref('')
 defineProps<{
   visible: boolean
 }>()
@@ -56,6 +59,75 @@ const overallProgress = computed(() => {
   const sum = tasks.value.reduce((acc, t) => acc + t.progress, 0)
   return Math.round(sum / tasks.value.length)
 })
+
+// ===== 外部下载任务（模组 / 资源包 / 光影包 / 在线整合包文件） =====
+// 这些下载由各自的页面发起，不经过本组件的 downloadGame 队列；把它们同步成
+// DownloadTask，才能像游戏本体一样在顶部进度条里点 ⓘ 打开详情。
+function externalTask() {
+  return tasks.value.find(t => t.id === externalTaskId.value)
+}
+
+watch(
+  () => [downloadActivity.status, downloadActivity.visible] as const,
+  ([status, visible]) => {
+    if (status === 'downloading' && visible) {
+      if (!externalTaskId.value || !externalTask()) {
+        const id = `mod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        externalTaskId.value = id
+        tasks.value.unshift({
+          id,
+          version: downloadActivity.label,
+          displayName: downloadActivity.label,
+          loader: 'none',
+          loaderVersion: '',
+          installFabricApi: false,
+          kind: 'mod',
+          progress: downloadActivity.progress,
+          speed: '',
+          remaining: '',
+          status: 'downloading',
+          stage: downloadActivity.stage,
+          totalSize: 0,
+          downloaded: 0,
+          startTime: Date.now(),
+          lastUpdateTime: Date.now(),
+          lastProgress: downloadActivity.progress,
+          lastDownloaded: 0,
+        })
+      }
+      const task = externalTask()
+      if (task) {
+        task.progress = Math.max(task.progress, downloadActivity.progress)
+        task.stage = downloadActivity.stage
+        task.status = 'downloading'
+      }
+    } else if (externalTaskId.value) {
+      const task = externalTask()
+      if (task) {
+        if (status === 'completed') {
+          task.progress = 100
+          task.status = 'completed'
+          task.stage = t('downloadDetail.completed')
+        } else if (status === 'failed') {
+          task.status = 'error'
+          task.error = downloadActivity.error || downloadActivity.stage
+        }
+      }
+      externalTaskId.value = ''
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [downloadActivity.progress, downloadActivity.stage] as const,
+  ([progress, stage]) => {
+    const task = externalTask()
+    if (!task || task.status !== 'downloading') return
+    task.progress = Math.max(task.progress, progress)
+    task.stage = stage
+  },
+)
 
 // ===== 串行下载队列：同一时刻只允许一个任务真正下载 =====
 // 后端 cancel_download 是全局标志、download-progress 是全局广播事件，
@@ -575,7 +647,7 @@ defineExpose({
           }">
             <div class="task-header">
               <div class="task-info">
-                <span class="task-name">{{ task.kind === 'launch' ? $t('downloadDetail.launchTaskName', { v: task.version }) : task.version }}</span>
+                <span class="task-name">{{ task.kind === 'launch' ? $t('downloadDetail.launchTaskName', { v: task.version }) : (task.kind === 'mod' ? task.displayName : task.version) }}</span>
                 <span class="task-stage">{{ task.stage }}</span>
               </div>
               <span class="task-status" :class="task.status">{{ statusText(task) }}</span>
@@ -591,7 +663,7 @@ defineExpose({
             </div>
 
             <div class="task-meta">
-              <template v-if="task.kind !== 'launch'">
+              <template v-if="task.kind !== 'launch' && task.kind !== 'mod'">
                 <span class="meta-item">{{ $t('downloadDetail.speed', { s: task.speed }) }}</span>
                 <span class="meta-item">{{ $t('downloadDetail.remaining', { r: task.remaining }) }}</span>
               </template>
@@ -603,7 +675,10 @@ defineExpose({
                 <button v-if="task.status !== 'downloading'" class="task-btn" @click="handleCancel(task.id)">{{ $t('downloadDetail.remove') }}</button>
               </template>
               <template v-else>
-                <template v-if="task.status === 'completed'">
+                <template v-if="task.kind === 'mod'">
+                  <button v-if="task.status === 'completed' || task.status === 'error'" class="task-btn" @click="handleCancel(task.id)">{{ $t('downloadDetail.remove') }}</button>
+                </template>
+                <template v-else-if="task.status === 'completed'">
                   <button class="task-btn success" @click="handleCancel(task.id)">{{ $t('downloadDetail.remove') }}</button>
                 </template>
                 <template v-else-if="task.status === 'error'">
