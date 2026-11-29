@@ -22,7 +22,9 @@ const changelogs: ChangelogEntry[] = [
     lang: 'zh-CN',
     title: 'Crystal v1.2.2',
     items: [
-      '下载模组、光影包、整合包时，进度显示在顶部标题栏',
+      '全新水晶蓝浅色主题，预设改为多种浅色系',
+      '标题栏跟随主体，自定义主体/标题栏颜色，自绘取色器',
+      '模组、光影包、整合包下载进度显示在顶部',
       '下载中心抽屉的进度条改为蓝色',
       '修复应用内更新误报「卡住」和版本号显示错误',
     ],
@@ -31,7 +33,9 @@ const changelogs: ChangelogEntry[] = [
     lang: 'en',
     title: 'Crystal v1.2.2',
     items: [
-      'Mod, shader pack and modpack downloads now show progress in the title bar',
+      'New light crystal-blue theme with varied light color presets',
+      'Title bar follows the main color; custom main/title-bar colors with a custom picker',
+      'Mod, shader pack and modpack downloads show progress in the title bar',
       'The download drawer progress bar is now blue',
       'Fixed the false "update stalled" error and the incorrect version label',
     ],
@@ -40,7 +44,9 @@ const changelogs: ChangelogEntry[] = [
     lang: 'ja',
     title: 'Crystal v1.2.2',
     items: [
-      'Mod・シェーダー・Modpack のダウンロード進捗を上部タイトルバーに表示',
+      'クリスタルブルーの明るいテーマと、多彩なライトカラープリセット',
+      'タイトルバーがメインカラーに追従。メイン/タイトルバー色を自作ピッカーで変更可能',
+      'Mod・シェーダー・Modpack のダウンロード進捗を上部に表示',
       'ダウンロードセンターの進捗バーを青に変更',
       'アプリ内更新の「停止」誤表示とバージョン表記の不具合を修正',
     ],
@@ -49,6 +55,8 @@ const changelogs: ChangelogEntry[] = [
     lang: 'fr',
     title: 'Crystal v1.2.2',
     items: [
+      'Nouveau thème clair bleu cristal avec des préréglages variés',
+      'La barre de titre suit la couleur principale ; couleurs principales/barre de titre personnalisables avec un sélecteur maison',
       'La progression des mods, shaders et modpacks s’affiche dans la barre de titre',
       'La barre de progression du panneau de téléchargement est désormais bleue',
       'Correction du faux message « mise à jour bloquée » et du mauvais numéro de version',
@@ -58,7 +66,9 @@ const changelogs: ChangelogEntry[] = [
     lang: 'ko',
     title: 'Crystal v1.2.2',
     items: [
-      '모드·셰이더·모드팩 다운로드 진행률을 상단 제목 표시줄에 표시',
+      '새로운 크리스탈 블루 라이트 테마와 다양한 라이트 색상 프리셋',
+      '제목 표시줄이 메인 색상을 따르며, 메인/제목 표시줄 색상을 직접 만든 색상 선택기로 변경',
+      '모드·셰이더·모드팩 다운로드 진행률을 상단에 표시',
       '다운로드 센터 진행 막대를 파란색으로 변경',
       '앱 내 업데이트의 잘못된 "중단됨" 표시와 버전 표기 오류 수정',
     ],
@@ -67,6 +77,8 @@ const changelogs: ChangelogEntry[] = [
     lang: 'lzh',
     title: 'Crystal v1.2.2',
     items: [
+      '新水晶藍淺色之題，預設易以眾色',
+      '頂欄隨主色，主色與頂欄之色皆可自定，取色之器亦自繪',
       '下載模組、光影、整合包時，進度見於頂欄',
       '下載中心之進度條改為藍色',
       '修應用內更新誤報「卡住」及版本號之誤',
