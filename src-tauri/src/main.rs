@@ -3737,6 +3737,7 @@ async fn download_mod_file(
     expected_sha1: Option<&str>,
     expected_size: Option<u64>,
     timeout: Option<u64>,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<(), String> {
     // 已存在：能校验就校验，校验通过直接跳过
     if dest.exists() {
@@ -3750,6 +3751,12 @@ async fn download_mod_file(
             (None, None) => false,
         };
         if valid {
+            if let Some(handle) = app {
+                let _ = handle.emit("mod-install-progress", json!({
+                    "stage": format!("已存在 {}", dest.file_name().and_then(|s| s.to_str()).unwrap_or("文件")),
+                    "progress": 100
+                }));
+            }
             return Ok(());
         }
         let _ = fs::remove_file(dest);
@@ -3773,9 +3780,23 @@ async fn download_mod_file(
     let _ = fs::remove_file(&tmp_path);
     let mut file = fs::File::create(&tmp_path).map_err(|e| format!("创建临时文件失败: {}", e))?;
     let expected_total = resp.content_length().unwrap_or(0);
+    let progress_total = expected_size.unwrap_or(expected_total);
     let mut stream = resp.bytes_stream();
     let mut hasher = sha1::Sha1::new();
     let mut total_bytes: u64 = 0;
+    let mut last_emit_pct: i64 = -1;
+    if let Some(handle) = app {
+        let payload = if progress_total > 0 {
+            json!({
+                "stage": format!("下载 {}", file_name),
+                "progress": 0,
+                "total": progress_total
+            })
+        } else {
+            json!({ "stage": format!("下载 {}", file_name) })
+        };
+        let _ = handle.emit("mod-install-progress", payload);
+    }
     let idle_timeout = Duration::from_secs(60);
     // 默认 30 分钟总上限，避免某个源以极慢速度一直挂着
     let total_timeout = timeout.unwrap_or(1800);
@@ -3793,6 +3814,19 @@ async fn download_mod_file(
                 if let Err(e) = file.write_all(&chunk) {
                     let _ = fs::remove_file(&tmp_path);
                     return Err(format!("写入模组文件失败: {}", e));
+                }
+                if let Some(handle) = app {
+                    if progress_total > 0 {
+                        let pct = ((total_bytes.saturating_mul(99)) / progress_total) as i64;
+                        if pct != last_emit_pct {
+                            last_emit_pct = pct;
+                            let _ = handle.emit("mod-install-progress", json!({
+                                "stage": format!("下载 {} ({}/{})", file_name, format_bytes(total_bytes), format_bytes(progress_total)),
+                                "progress": pct,
+                                "total": progress_total
+                            }));
+                        }
+                    }
                 }
             }
             Ok(Some(Err(e))) => {
@@ -3840,6 +3874,12 @@ async fn download_mod_file(
     if let Err(e) = fs::rename(&tmp_path, dest) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("保存模组文件失败: {}", e));
+    }
+    if let Some(handle) = app {
+        let _ = handle.emit("mod-install-progress", json!({
+            "stage": format!("已下载 {}", file_name),
+            "progress": 100
+        }));
     }
     Ok(())
 }
@@ -4017,6 +4057,7 @@ async fn download_mod_with_fallback(
     dest: &Path,
     sha1_opt: Option<&str>,
     size_opt: Option<u64>,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<(), String> {
     if sources.is_empty() {
         return Err("没有可用的下载地址".to_string());
@@ -4032,7 +4073,7 @@ async fn download_mod_with_fallback(
                 round + 1,
                 src
             ));
-            match download_mod_file(client, src, dest, sha1_opt, size_opt, None).await {
+            match download_mod_file(client, src, dest, sha1_opt, size_opt, None, app).await {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     dl_log(&format!("模组下载源失败: {}", e));
@@ -4086,7 +4127,7 @@ async fn install_mod_dependencies(
             } else {
                 Some(resolved.sha1.as_str())
             };
-            if let Err(e) = download_mod_with_fallback(download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await {
+            if let Err(e) = download_mod_with_fallback(download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size, Some(app_handle)).await {
                 dl_log(&format!("依赖模组 {} 下载失败，跳过: {}", resolved.file_name, e));
             } else {
                 installed.push(resolved.file_name.clone());
@@ -4277,7 +4318,7 @@ async fn install_mod(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size)
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size, Some(&app_handle))
         .await?;
 
     // 4. 顺带安装 required 依赖（递归，防环；已有文件跳过）
@@ -4730,7 +4771,7 @@ async fn install_resource_pack(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size, Some(&app_handle)).await?;
 
     Ok(ModInstallResult {
         file_name: resolved.file_name.clone(),
@@ -4907,7 +4948,7 @@ async fn install_shader_pack(
     } else {
         Some(resolved.sha1.as_str())
     };
-    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size).await?;
+    download_mod_with_fallback(&download_client, &resolved.download_sources, &dest, sha1_opt, resolved.size, Some(&app_handle)).await?;
 
     Ok(ModInstallResult {
         file_name: resolved.file_name.clone(),
@@ -5612,6 +5653,7 @@ async fn download_pack_tasks(
                 &task.dest,
                 task.sha1.as_deref(),
                 task.size,
+                None,
             )
             .await;
             let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -5719,6 +5761,7 @@ async fn download_modpack_file(
         sha1.as_deref(),
         size,
         Some(600),
+        Some(&app_handle),
     )
     .await
     .map_err(|e| format!("下载整合包失败: {}", e))?;
@@ -6449,7 +6492,7 @@ async fn terracotta_ensure_binary(game_dir: &Path) -> Result<PathBuf, String> {
     for url in &download_urls {
         dl_log(&format!("陶瓦联机组件下载源 {}: {}", download_urls.iter().position(|u| u == url).unwrap_or(0) + 1, url));
         // 单源 240s 总超时：避免某个源卡死整个下载（GitHub 直连经常长时间无响应）
-        match download_mod_file(&download_client, url, &tmp_gz, None, None, Some(240)).await {
+        match download_mod_file(&download_client, url, &tmp_gz, None, None, Some(240), None).await {
             Ok(()) => {
                 last_err = None;
                 break;

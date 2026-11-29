@@ -185,6 +185,13 @@ export async function listenDownloadFileProgress(callback: (payload: any) => voi
   })
 }
 
+/** 模组 / 资源包 / 光影包 / 在线整合包文件的下载进度 */
+export async function listenModInstallProgress(callback: (payload: any) => void): Promise<() => void> {
+  return await listen('mod-install-progress', (event) => {
+    callback(event.payload)
+  })
+}
+
 export async function getJavaPaths(): Promise<string[]> {
   return await invoke('get_java_paths')
 }

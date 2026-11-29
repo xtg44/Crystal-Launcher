@@ -13,6 +13,7 @@ import {
 } from '../utils/tauri.ts'
 import { translateModQuery } from '../utils/modNames.ts'
 import AppSelect from './AppSelect.vue'
+import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 import ModDetailView from './ModDetailView.vue'
 
 const { t } = useI18n()
@@ -204,6 +205,9 @@ async function confirmInstall(versionName: string) {
   if (!installTarget.value || installingVersion.value) return
   installingVersion.value = versionName
   installError.value = ''
+  // 关闭安装弹窗，把进度让给顶部标题栏
+  showInstallPopup.value = false
+  startDownloadActivity(t('modView.downloading'))
   try {
     const result = await installMod(installTarget.value.id, versionName, installTarget.value.source)
     installedIds.value.push(installTarget.value.id)
@@ -212,8 +216,11 @@ async function confirmInstall(versionName: string) {
     if (result.dependencies.length > 0) {
       showToast(t('modView.depsInstalled', { deps: result.dependencies.join(', ') }))
     }
+    finishDownloadActivity()
   } catch (err) {
+    failDownloadActivity()
     installError.value = err instanceof Error ? err.message : String(err)
+    showInstallPopup.value = true
   } finally {
     installingVersion.value = ''
   }

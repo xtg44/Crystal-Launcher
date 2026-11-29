@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from './AppSelect.vue'
+import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 import {
   getVersions,
   getLocalVersions,
@@ -136,6 +137,8 @@ async function confirmInstall(versionName: string) {
   if (!installTarget.value || installingVersion.value) return
   installingVersion.value = versionName
   installError.value = ''
+  showInstallPopup.value = false
+  startDownloadActivity(t('modView.downloading'))
   try {
     const result = props.kind === 'resourcepack'
       ? await installResourcePack(installTarget.value.id, versionName)
@@ -147,8 +150,11 @@ async function confirmInstall(versionName: string) {
     } else {
       showToast(t(`${prefix.value}.installedOk`, { name: result.fileName }))
     }
+    finishDownloadActivity()
   } catch (err) {
+    failDownloadActivity()
     installError.value = err instanceof Error ? err.message : String(err)
+    showInstallPopup.value = true
   } finally {
     installingVersion.value = ''
   }

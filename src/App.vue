@@ -22,9 +22,10 @@ import ConfirmHost from "./components/ConfirmHost.vue";
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
-import { listenTouchBarAction, setTouchBarProgress, pluginList, getConfig, saveConfig } from './utils/tauri.ts'
+import { listenTouchBarAction, setTouchBarProgress, pluginList, getConfig, saveConfig, listenModInstallProgress } from './utils/tauri.ts'
 import type { PluginInfo } from './utils/tauri.ts'
 import { cleanSvg } from './utils/svg.ts'
+import { downloadActivity, updateDownloadActivity } from './utils/downloadActivity.ts'
 import homeIcon from './assets/icons/home.svg?raw'
 import packageIcon from './assets/icons/package.svg?raw'
 import downloadIcon from './assets/icons/download.svg?raw'
@@ -136,6 +137,22 @@ const homeSelectedVersion = ref('')
 const activeDownloadCount = ref(0)
 /** 是否有进行中的启动任务（顶部进度条切换为「启动中」状态） */
 const launchActive = ref(false)
+/** 模组 / 资源包 / 光影包 / 在线整合包文件下载活动（顶部进度条复用） */
+const hasTopActivity = computed(() => activeDownloadCount.value > 0 || downloadActivity.visible)
+const topIndeterminate = computed(() =>
+  activeDownloadCount.value > 0 ? launchActive.value : downloadActivity.indeterminate,
+)
+const topProgress = computed(() =>
+  activeDownloadCount.value > 0 ? overallDownloadProgress.value : downloadActivity.progress,
+)
+const topStage = computed(() => {
+  if (activeDownloadCount.value > 0) {
+    return launchActive.value
+      ? t('downloadDetail.launching')
+      : t('app.downloading', { count: activeDownloadCount.value })
+  }
+  return downloadActivity.stage || downloadActivity.label
+})
 const whatsNewModalRef = ref<any>(null)
 const updateModalRef = ref<any>(null)
 const homeViewRef = ref<any>(null)
@@ -285,6 +302,7 @@ const handleTitlebarMouseDown = async (event: MouseEvent) => {
 
 // Touch Bar 动作处理（macOS）
 let unlistenTouchBar: (() => void) | null = null
+let unlistenModProgress: (() => void) | null = null
 function handleTouchBarAction(action: string) {
   switch (action) {
     case 'launch':
@@ -344,6 +362,11 @@ onMounted(() => {
   }).catch((err) => {
     console.error('监听 Touch Bar 失败:', err)
   })
+  listenModInstallProgress(updateDownloadActivity).then((un) => {
+    unlistenModProgress = un
+  }).catch((err) => {
+    console.error('监听模组下载进度失败:', err)
+  })
   // 检查版本更新日志
   nextTick(() => {
     whatsNewModalRef.value?.check()
@@ -392,6 +415,9 @@ onUnmounted(() => {
   }
   if (unlistenTouchBar) {
     unlistenTouchBar()
+  }
+  if (unlistenModProgress) {
+    unlistenModProgress()
   }
 })
 
@@ -743,12 +769,12 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
         <img src="./assets/icons/Crystal.png" alt="Crystal" class="logo-image" />
         <span class="logo-text">Crystal</span>
       </div>
-      <div class="download-header" :class="{ 'has-tasks': activeDownloadCount > 0 }">
-        <span class="download-status">{{ launchActive ? t('downloadDetail.launching') : t('app.downloading', { count: activeDownloadCount }) }}</span>
+      <div class="download-header" :class="{ 'has-tasks': hasTopActivity }">
+        <span class="download-status">{{ topStage }}</span>
         <div class="progress-bar">
-          <div class="progress-fill" :class="{ 'indeterminate': launchActive }" :style="launchActive ? undefined : { width: overallDownloadProgress + '%' }"></div>
+          <div class="progress-fill" :class="{ 'indeterminate': topIndeterminate }" :style="topIndeterminate ? undefined : { width: topProgress + '%' }"></div>
         </div>
-        <button class="info-btn" @click="showDownloadDetail = true" :aria-label="t('app.ariaDownloadDetail')">
+        <button v-if="activeDownloadCount > 0" class="info-btn" @click="showDownloadDetail = true" :aria-label="t('app.ariaDownloadDetail')">
           ⓘ
         </button>
       </div>

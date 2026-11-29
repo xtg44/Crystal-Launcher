@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from './AppSelect.vue'
+import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 import {
   getModDetail,
   getModVersions,
@@ -150,14 +151,19 @@ async function confirmInstall(versionName: string) {
   if (!installTarget.value || installingVersion.value) return
   installingVersion.value = versionName
   installError.value = ''
+  showInstallPopup.value = false
+  startDownloadActivity(t('modView.downloading'))
   try {
     const result = await installMod(props.projectId, versionName, props.source)
     showInstallPopup.value = false
     if (result.dependencies.length > 0) {
       showToast(t('modView.depsInstalled', { deps: result.dependencies.join(', ') }))
     }
+    finishDownloadActivity()
   } catch (err) {
+    failDownloadActivity()
     installError.value = err instanceof Error ? err.message : String(err)
+    showInstallPopup.value = true
   } finally {
     installingVersion.value = ''
   }

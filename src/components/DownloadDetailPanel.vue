@@ -839,7 +839,7 @@ defineExpose({
 }
 .task-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #e94560, #ff6b81);
+  background: var(--progress-fill, #0a84ff);
   border-radius: 3px;
   transition: width 0.3s ease;
 }

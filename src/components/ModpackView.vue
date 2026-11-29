@@ -11,6 +11,7 @@ import {
 } from '../utils/tauri.ts'
 import { translateModQuery } from '../utils/modNames.ts'
 import AppSelect from './AppSelect.vue'
+import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 
 const { t } = useI18n()
 
@@ -150,6 +151,8 @@ async function installVersion(v: ModVersion) {
   if (!versionTarget.value || installingId.value) return
   installingId.value = v.id
   versionError.value = ''
+  showVersions.value = false
+  startDownloadActivity(t('modpackView.downloading'))
   try {
     const path = await downloadModpackFile(
       versionTarget.value.id,
@@ -157,11 +160,13 @@ async function installVersion(v: ModVersion) {
       v.id,
       v.fileName,
     )
-    showVersions.value = false
+    finishDownloadActivity()
     emit('install-modpack', path)
   } catch (err) {
+    failDownloadActivity()
     const msg = err instanceof Error ? err.message : String(err)
     versionError.value = t('modpackView.downloadFailed', { msg })
+    showVersions.value = true
   } finally {
     installingId.value = ''
   }
