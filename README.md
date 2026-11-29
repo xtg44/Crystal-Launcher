@@ -7,7 +7,7 @@
 **A cross-platform Minecraft launcher** · Tauri 2 + Rust + Vue 3
 
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4c6ef5?style=flat-square)](#installation)
-[![Version](https://img.shields.io/badge/version-1.2.3-e94560?style=flat-square)](#installation)
+[![Version](https://img.shields.io/badge/version-1.2.4-e94560?style=flat-square)](#installation)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
