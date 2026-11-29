@@ -16,10 +16,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const tr = (key, vars) => (window.LumiaI18n ? window.LumiaI18n.t(key, vars) : key);
   const dlMain = document.getElementById('dlAuto');
   if (dlMain) {
-    const EXE = 'download/Crystal-Launcher-1.2.3-Windows.exe';
-    const ARM = 'download/Crystal-Launcher-1.2.3-MacOS-arm64.dmg';
-    const X64 = 'download/Crystal-Launcher-1.2.3-MacOS-x64.dmg';
-    const DEB = 'download/Crystal-Launcher-1.2.3-Linux-x64.deb';
+    const EXE = 'download/Crystal-Launcher-1.2.4-Windows.exe';
+    const ARM = 'download/Crystal-Launcher-1.2.4-MacOS-arm64.dmg';
+    const X64 = 'download/Crystal-Launcher-1.2.4-MacOS-x64.dmg';
+    const DEB = 'download/Crystal-Launcher-1.2.4-Linux-x64.deb';
     const other = document.getElementById('dlOther');
     const hero = document.getElementById('dlHero');
     const x64 = document.getElementById('dlMacX64');
@@ -94,7 +94,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 而 i18n 在初始化阶段可能连续触发两次 langchange。
     let shotUrl = null;
     const setShot = (base) => {
-      const url = base + '?v=3';
+      const url = base + '?v=4';
       if (url === shotUrl) return;
       shotUrl = url;
       shot.onerror = function () {
