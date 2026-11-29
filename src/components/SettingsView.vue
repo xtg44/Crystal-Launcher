@@ -835,9 +835,6 @@ function handleVersionClick(e: MouseEvent) {
         <div class="skin-row">
           <img :src="skinPreviewUrl" class="skin-preview" alt="skin" />
           <div class="skin-controls">
-            <div class="skin-hint">
-              {{ skinIsOnline ? t('settings.skinOnlineHint') : t('settings.skinOfflineHint') }}
-            </div>
             <div class="skin-actions">
               <button class="browse-btn" @click="pickSkin">{{ t('settings.chooseSkin') }}</button>
               <AppSelect
@@ -865,7 +862,6 @@ function handleVersionClick(e: MouseEvent) {
                 <input type="checkbox" v-model="writeCslSkin" />
                 <span>{{ t('settings.skinPatchWrite') }}</span>
               </label>
-              <div class="setting-hint">{{ t('settings.skinPatchHint') }}</div>
             </div>
             <div v-if="skinFileName" class="setting-hint">{{ skinFileName }}</div>
             <div v-if="skinError" class="skin-error">{{ skinError }}</div>
