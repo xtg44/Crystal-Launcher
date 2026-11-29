@@ -4366,6 +4366,98 @@ async fn install_mod(
 }
 
 // ========== 3.10 搜索词翻译 ==========
+
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .trim()
+        .to_string()
+}
+
+fn html_text(s: &str) -> String {
+    decode_html_entities(&strip_html_tags(s))
+}
+
+/// 从 MC百科 modlist 搜索页里取一个 `p.name` / `p.ename` 的文本。
+fn extract_modlist_name(block: &str, class_name: &str) -> Option<String> {
+    let marker = format!("<p class=\"{}\">", class_name);
+    let start = block.find(&marker)? + marker.len();
+    let end = block[start..].find("</p>")?;
+    let inner = &block[start..start + end];
+    let a = inner.find("<a")?;
+    let gt = inner[a..].find('>')? + a + 1;
+    let close = inner[gt..].find("</a>")? + gt;
+    let text = html_text(&inner[gt..close]);
+    if text.is_empty() || text == "&nbsp;" {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// 用 MC百科的模组检索页把中文名解析成英文名。
+/// 只取第一页；这已经覆盖了 PCL 那套本地词库最常用的场景。
+async fn lookup_mcmod_english(client: &reqwest::Client, query: &str) -> Option<String> {
+    let url = format!(
+        "https://www.mcmod.cn/modlist.html?key={}",
+        url_encode(query.trim())
+    );
+    let html = client.get(url).send().await.ok()?.text().await.ok()?;
+    if !html.contains("modlist-block") {
+        return None;
+    }
+
+    let q = query.trim().replace(' ', "").to_lowercase();
+    let mut best: Option<(i32, String)> = None;
+    let mut rest = html.as_str();
+    while let Some(start) = rest.find("<div class=\"modlist-block\">") {
+        rest = &rest[start..];
+        let end = rest.find("<div class=\"modlist-block\">").unwrap_or(rest.len());
+        let block = &rest[..end];
+        rest = &rest[end..];
+        let Some(chinese) = extract_modlist_name(block, "name") else {
+            continue;
+        };
+        let Some(english) = extract_modlist_name(block, "ename") else {
+            continue;
+        };
+        let name_norm = chinese.replace(' ', "").to_lowercase();
+        let score = if name_norm == q {
+            100
+        } else if name_norm.starts_with(&q) {
+            70
+        } else if name_norm.contains(&q) {
+            40
+        } else {
+            continue;
+        };
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((score, english));
+        }
+    }
+    best.map(|(_, english)| english)
+}
+
+
 /// 把中文搜索词翻译成英文，供 Modrinth / CurseForge 搜索使用。
 /// 先由前端词典处理热门模组；这里只处理词典未命中的中文，失败时原样返回。
 #[tauri::command]
@@ -4383,19 +4475,31 @@ async fn translate_mod_query(query: String) -> Result<String, String> {
         }
     }
 
-    let url = format!(
-        "https://api.mymemory.translated.net/get?q={}&langpair=zh-CN%7Cen",
-        url_encode(&q)
-    );
     let client = match reqwest::Client::builder()
-        .user_agent("Crystal-Launcher/0.1")
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(6))
+        .user_agent("Mozilla/5.0")
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(9))
         .build()
     {
         Ok(c) => c,
         Err(_) => return Ok(q),
     };
+
+    // 优先查 MC百科：中文名 -> 英文名，和 PCL 的做法一致。
+    if let Some(english) = lookup_mcmod_english(&client, &q).await {
+        if !english.is_empty() && !english.eq_ignore_ascii_case(&q) {
+            if let Ok(mut map) = cache.lock() {
+                map.insert(q.clone(), english.clone());
+            }
+            return Ok(english);
+        }
+    }
+
+    // MC百科没有结果时才退回机器翻译。
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair=zh-CN%7Cen",
+        url_encode(&q)
+    );
     let text = match client.get(url).send().await {
         Ok(resp) if resp.status().is_success() => resp
             .json::<serde_json::Value>()
