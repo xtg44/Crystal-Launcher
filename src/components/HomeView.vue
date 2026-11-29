@@ -12,6 +12,7 @@ import PluginInject from './PluginInject.vue'
 import microsoftSvg from '../assets/icons/microsoft.svg?raw'
 import offlineSvg from '../assets/icons/offline.svg?raw'
 import steveAvatar from '../assets/icons/steve.png'
+import SkinHead from './SkinHead.vue'
 
 const { t } = useI18n()
 
@@ -67,6 +68,7 @@ interface LaunchStatePayload {
 // 离线默认皮肤头像：18 选 1，与游戏内选择算法一致（1.21.5+ 新默认皮肤）
 const offlineAvatarUrl = ref('')
 const offlineSkinName = ref('steve')
+const offlineIsCustomSkin = ref(false)
 const onlineSkinBust = ref(Date.now())
 let unlistenLaunchStatus: (() => void) | null = null
 
@@ -76,6 +78,7 @@ async function refreshOfflineSkinModel() {
   if (!name) {
     offlineAvatarUrl.value = ''
     offlineSkinName.value = 'steve'
+    offlineIsCustomSkin.value = false
     return
   }
   try {
@@ -84,14 +87,17 @@ async function refreshOfflineSkinModel() {
     if (custom) {
       offlineAvatarUrl.value = convertFileSrc(custom)
       offlineSkinName.value = 'custom'
+      offlineIsCustomSkin.value = true
       return
     }
+    offlineIsCustomSkin.value = false
     const info = await getOfflineUuid(name)
     offlineAvatarUrl.value = await getIconUrl(`skins/${info.skinIndex}.png`)
     offlineSkinName.value = info.skinName
   } catch {
     offlineAvatarUrl.value = ''
     offlineSkinName.value = 'steve'
+    offlineIsCustomSkin.value = false
   }
 }
 
@@ -344,6 +350,12 @@ defineExpose({ handleLaunch, selectedVersion })
         :src="`https://visage.surgeplay.com/face/128/${msUuid}?t=${onlineSkinBust}`"
         class="avatar-image"
         :alt="t('home.avatar')"
+      />
+      <SkinHead
+        v-else-if="!isOnline && offlineIsCustomSkin"
+        :src="offlineAvatarUrl"
+        :size="90"
+        class="avatar-image"
       />
       <img
         v-else-if="!isOnline"
