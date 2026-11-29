@@ -350,12 +350,16 @@ defineExpose({ handleLaunch, selectedVersion })
         class="avatar-image"
         :alt="t('home.avatar')"
       />
-      <SkinHead
+      <div
         v-else-if="!isOnline && offlineIsCustomSkin"
-        :src="offlineAvatarUrl"
-        :size="90"
-        class="avatar-image"
-      />
+        class="avatar-frame"
+      >
+        <SkinHead
+          :src="offlineAvatarUrl"
+          :size="120"
+          class="avatar-3d"
+        />
+      </div>
       <img
         v-else-if="!isOnline"
         :src="offlineAvatarUrl || steveAvatar"
@@ -520,6 +524,31 @@ defineExpose({ handleLaunch, selectedVersion })
   height: 90px;
   border-radius: 12px;
   object-fit: cover;
+}
+.avatar-frame {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  border-radius: 12px;
+  background: transparent;
+  overflow: visible;
+}
+.avatar-frame::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 9px;
+  background: var(--button-bg);
+}
+.avatar-3d {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 120px;
+  height: 120px;
+  pointer-events: none;
+  z-index: 1;
 }
 
 .avatar-text {
