@@ -4367,156 +4367,83 @@ async fn install_mod(
 
 // ========== 3.10 搜索词翻译 ==========
 
-fn strip_html_tags(s: &str) -> String {
+/// 内置 MC百科中文名索引：中文别名 → 英文搜索词。
+/// 数据来自 MC百科条目的本地快照（见 THIRD_PARTY_NOTICES.md），不再联网查询。
+struct BundledModName {
+    chinese: String,
+    english: String,
+}
+
+static BUNDLED_MOD_NAMES: std::sync::OnceLock<Vec<BundledModName>> = std::sync::OnceLock::new();
+
+fn bundled_mod_names() -> &'static Vec<BundledModName> {
+    BUNDLED_MOD_NAMES.get_or_init(|| {
+        let mut list = Vec::with_capacity(17000);
+        for line in include_str!("../resources/mcmod_names.tsv").lines() {
+            let mut parts = line.split('\t');
+            let Some(chinese) = parts.next() else { continue };
+            let Some(english) = parts.next() else { continue };
+            if chinese.is_empty() || english.is_empty() {
+                continue;
+            }
+            list.push(BundledModName {
+                chinese: chinese.to_string(),
+                english: english.to_string(),
+            });
+        }
+        list
+    })
+}
+
+fn normalize_mod_name(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
     for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+        if c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            for lower in c.to_lowercase() {
+                out.push(lower);
+            }
         }
     }
     out
 }
 
-fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ")
-        .trim()
-        .to_string()
-}
-
-fn html_text(s: &str) -> String {
-    decode_html_entities(&strip_html_tags(s))
-}
-
-/// 从 MC百科 modlist 搜索页里取一个 `p.name` / `p.ename` 的文本。
-fn extract_modlist_name(block: &str, class_name: &str) -> Option<String> {
-    let marker = format!("<p class=\"{}\">", class_name);
-    let start = block.find(&marker)? + marker.len();
-    let end = block[start..].find("</p>")?;
-    let inner = &block[start..start + end];
-    let a = inner.find("<a")?;
-    let gt = inner[a..].find('>')? + a + 1;
-    let close = inner[gt..].find("</a>")? + gt;
-    let text = html_text(&inner[gt..close]);
-    if text.is_empty() || text == "&nbsp;" {
-        None
-    } else {
-        Some(text)
-    }
-}
-
-/// 用 MC百科的模组检索页把中文名解析成英文名。
-/// 只取第一页；这已经覆盖了 PCL 那套本地词库最常用的场景。
-async fn lookup_mcmod_english(client: &reqwest::Client, query: &str) -> Option<String> {
-    let url = format!(
-        "https://www.mcmod.cn/modlist.html?key={}",
-        url_encode(query.trim())
-    );
-    let html = client.get(url).send().await.ok()?.text().await.ok()?;
-    if !html.contains("modlist-block") {
+fn lookup_bundled_mod_name(query: &str) -> Option<String> {
+    let q = normalize_mod_name(query);
+    if q.is_empty() {
         return None;
     }
-
-    let q = query.trim().replace(' ', "").to_lowercase();
-    let mut best: Option<(i32, String)> = None;
-    let mut rest = html.as_str();
-    while let Some(start) = rest.find("<div class=\"modlist-block\">") {
-        rest = &rest[start..];
-        let end = rest.find("<div class=\"modlist-block\">").unwrap_or(rest.len());
-        let block = &rest[..end];
-        rest = &rest[end..];
-        let Some(chinese) = extract_modlist_name(block, "name") else {
+    let mut best: Option<(i32, &str)> = None;
+    for entry in bundled_mod_names() {
+        let name = normalize_mod_name(&entry.chinese);
+        if name.is_empty() {
             continue;
-        };
-        let Some(english) = extract_modlist_name(block, "ename") else {
-            continue;
-        };
-        let name_norm = chinese.replace(' ', "").to_lowercase();
-        let score = if name_norm == q {
+        }
+        let score = if name == q {
             100
-        } else if name_norm.starts_with(&q) {
-            70
-        } else if name_norm.contains(&q) {
-            40
+        } else if name.starts_with(&q) {
+            80
+        } else if name.contains(&q) {
+            60
+        } else if q.contains(&name) && name.len() >= 2 {
+            50
         } else {
             continue;
         };
         if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-            best = Some((score, english));
+            best = Some((score, entry.english.as_str()));
         }
     }
-    best.map(|(_, english)| english)
+    best.map(|(_, english)| english.to_string())
 }
 
-
-/// 把中文搜索词翻译成英文，供 Modrinth / CurseForge 搜索使用。
-/// 先由前端词典处理热门模组；这里只处理词典未命中的中文，失败时原样返回。
+/// 中文搜索词 → 英文搜索词。完全读取内置索引，不发起网络请求。
 #[tauri::command]
-async fn translate_mod_query(query: String) -> Result<String, String> {
+fn translate_mod_query(query: String) -> Result<String, String> {
     let q = query.trim().to_string();
     if q.is_empty() || !q.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
         return Ok(q);
     }
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    if let Ok(map) = cache.lock() {
-        if let Some(v) = map.get(&q) {
-            return Ok(v.clone());
-        }
-    }
-
-    let client = match reqwest::Client::builder()
-        .user_agent("Mozilla/5.0")
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(9))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Ok(q),
-    };
-
-    // 优先查 MC百科：中文名 -> 英文名，和 PCL 的做法一致。
-    if let Some(english) = lookup_mcmod_english(&client, &q).await {
-        if !english.is_empty() && !english.eq_ignore_ascii_case(&q) {
-            if let Ok(mut map) = cache.lock() {
-                map.insert(q.clone(), english.clone());
-            }
-            return Ok(english);
-        }
-    }
-
-    // MC百科没有结果时才退回机器翻译。
-    let url = format!(
-        "https://api.mymemory.translated.net/get?q={}&langpair=zh-CN%7Cen",
-        url_encode(&q)
-    );
-    let text = match client.get(url).send().await {
-        Ok(resp) if resp.status().is_success() => resp
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|v| v["responseData"]["translatedText"].as_str().map(String::from))
-            .unwrap_or_default(),
-        _ => String::new(),
-    };
-    let text = text.trim().to_string();
-    if text.is_empty() || text.eq_ignore_ascii_case(&q) || text.contains("MYMEMORY WARNING") {
-        return Ok(q);
-    }
-    if let Ok(mut map) = cache.lock() {
-        map.insert(q.clone(), text.clone());
-    }
-    Ok(text)
+    Ok(lookup_bundled_mod_name(&q).unwrap_or(q))
 }
 
 // ========== 3.10a 模组详情 / 版本列表 ==========

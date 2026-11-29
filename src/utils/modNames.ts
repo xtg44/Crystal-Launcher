@@ -11,7 +11,7 @@ const MOD_NAME_MAP: Array<[string, string]> = [
   ['星光', 'Starlight'],
   ['模组菜单', 'Mod Menu'],
   ['布料配置', 'Cloth Config'],
-  ['建筑', 'Architectury'],
+  ['建筑', 'BuildCraft'],
   ['优化', 'Sodium'],
   ['高清修复', 'OptiFine'],
 
@@ -201,8 +201,8 @@ export function translateModQuery(query: string): string {
 const remoteTranslationCache = new Map<string, string>()
 
 /**
- * 搜索词解析：优先用本地热门模组词典；词典未命中的中文再走一次在线翻译。
- * 翻译失败/超时就原样返回，不阻塞搜索。
+ * 搜索词解析：优先用本地热门模组词典；词典未命中的中文再查内置的
+ * MC百科中文名索引（Tauri 后端，本地文件，不联网）。
  */
 export async function resolveModQuery(query: string): Promise<string> {
   const q = query.trim()
