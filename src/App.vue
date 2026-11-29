@@ -437,20 +437,29 @@ onUnmounted(() => {
   }
 })
 
+let themeSaveTimer: ReturnType<typeof setTimeout> | null = null
+let headerSaveTimer: ReturnType<typeof setTimeout> | null = null
+
 watch(themeColor, (newTheme) => {
   localStorage.setItem('lumia-theme', newTheme)
-  getConfig().then(config => {
-    config.theme_color = newTheme
-    saveConfig(config).catch(() => {})
-  }).catch(() => {})
+  if (themeSaveTimer) clearTimeout(themeSaveTimer)
+  themeSaveTimer = setTimeout(() => {
+    getConfig().then(config => {
+      config.theme_color = newTheme
+      saveConfig(config).catch(() => {})
+    }).catch(() => {})
+  }, 220)
 })
 
 watch(headerColor, (newColor) => {
   localStorage.setItem('lumia-header-color', newColor || '')
-  getConfig().then(config => {
-    config.header_color = newColor
-    saveConfig(config).catch(() => {})
-  }).catch(() => {})
+  if (headerSaveTimer) clearTimeout(headerSaveTimer)
+  headerSaveTimer = setTimeout(() => {
+    getConfig().then(config => {
+      config.header_color = newColor
+      saveConfig(config).catch(() => {})
+    }).catch(() => {})
+  }, 220)
 })
 
 const navItems = computed(() => {

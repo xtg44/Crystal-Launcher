@@ -7,6 +7,7 @@ import { toast } from '../utils/toast.ts'
 import { triggerEasterEgg } from '../utils/dev.ts'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import AppSelect from './AppSelect.vue'
+import ColorPicker from './ColorPicker.vue'
 
 const { t } = useI18n()
 
@@ -355,18 +356,24 @@ const handleThemeSelect = async (color: string) => {
   await applyThemeColor(color)
 }
 
-const onCustomThemeColor = async (e: Event) => {
-  await applyThemeColor((e.target as HTMLInputElement).value)
+const onBodyColorPicked = (color: string) => {
+  if (customBackground.value) {
+    const old = customBackground.value
+    customBackground.value = null
+    void removeBackgroundImage(old).catch(() => {})
+  }
+  selectedTheme.value = color
+  emit('theme-change', color)
 }
 
 const resetThemeColor = async () => {
   await applyThemeColor('#B7DBF0')
 }
 
-const onHeaderColorInput = (e: Event) => {
-  selectedHeaderColor.value = (e.target as HTMLInputElement).value
+const onHeaderColorPicked = (color: string) => {
+  selectedHeaderColor.value = color
   headerFollowTheme.value = false
-  emit('header-color-change', selectedHeaderColor.value)
+  emit('header-color-change', color)
 }
 
 const onHeaderFollowChange = () => {
@@ -570,12 +577,10 @@ function handleVersionClick(e: MouseEvent) {
         <div class="custom-color-block">
           <div class="custom-color-title">{{ t('settings.themeBackground') }}</div>
           <div class="color-custom-row">
-            <input
-              type="color"
-              class="color-picker"
-              :value="customBackground ? '#B7DBF0' : selectedTheme"
-              @input="onCustomThemeColor"
+            <ColorPicker
+              :model-value="customBackground ? '#B7DBF0' : selectedTheme"
               :aria-label="t('settings.themeBackground')"
+              @update:model-value="onBodyColorPicked"
             />
             <span class="color-code">{{ customBackground ? t('settings.customBg') : selectedTheme }}</span>
             <button class="color-reset-btn" @click="resetThemeColor">{{ t('settings.reset') }}</button>
@@ -587,13 +592,11 @@ function handleVersionClick(e: MouseEvent) {
         <div class="custom-color-block">
           <div class="custom-color-title">{{ t('settings.titleBarColor') }}</div>
           <div class="color-custom-row">
-            <input
-              type="color"
-              class="color-picker"
-              :value="selectedHeaderColor"
+            <ColorPicker
+              :model-value="selectedHeaderColor"
               :disabled="headerFollowTheme"
-              @input="onHeaderColorInput"
               :aria-label="t('settings.titleBarColor')"
+              @update:model-value="onHeaderColorPicked"
             />
             <span class="color-code">{{ headerFollowTheme ? t('settings.followTheme') : selectedHeaderColor }}</span>
             <label class="follow-toggle">
@@ -1029,28 +1032,6 @@ function handleVersionClick(e: MouseEvent) {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-.color-picker {
-  width: 42px;
-  height: 42px;
-  padding: 0;
-  border: 2px solid var(--border-color);
-  border-radius: 8px;
-  background: transparent;
-  cursor: pointer;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-.color-picker::-webkit-color-swatch-wrapper {
-  padding: 2px;
-}
-.color-picker::-webkit-color-swatch {
-  border: none;
-  border-radius: 5px;
-}
-.color-picker:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 .color-code {
   font-family: 'SF Mono', Menlo, Consolas, monospace;
