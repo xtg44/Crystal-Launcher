@@ -5,10 +5,11 @@
 //! NBT reader instead of pulling in a full NBT crate.
 
 use flate2::read::GzDecoder;
+use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -211,6 +212,36 @@ pub struct LitematicaPreview {
     pub width: i32,
     pub height: i32,
     pub pixels: Vec<u32>,
+    pub blocks: Vec<BlockCount>,
+    pub palette: Vec<String>,
+    pub voxels: Vec<Voxel>,
+    pub voxel_stride: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockCount {
+    pub name: String,
+    pub count: u64,
+    pub color: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Voxel {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub color: u32,
+    pub block: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockTextures {
+    pub top: String,
+    pub side: String,
+    pub bottom: String,
 }
 
 fn clean_text(s: &str) -> String {
@@ -428,11 +459,81 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         .saturating_mul(size[1] as u64)
         .saturating_mul(size[2] as u64);
     let mut block_count = 0u64;
+    let mut counts = vec![0u64; palette_len];
     for i in 0..total_entries {
         if let Some(idx) = packed_value(block_states, bits, i as usize) {
             let idx = idx as usize;
             if idx < palette_len && !is_air(&palette[idx]) {
                 block_count += 1;
+                counts[idx] += 1;
+            }
+        }
+    }
+
+    // Full block-name counts, sorted by how much the schematic uses them.
+    let mut blocks: Vec<BlockCount> = counts
+        .iter()
+        .enumerate()
+        .filter(|(_, &count)| count > 0)
+        .map(|(idx, &count)| BlockCount {
+            name: palette[idx]
+                .strip_prefix("minecraft:")
+                .unwrap_or(&palette[idx])
+                .to_string(),
+            count,
+            color: block_color(&palette[idx]),
+        })
+        .collect();
+    blocks.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+    // 3D voxels are capped; the list above always keeps the full counts.
+    const MAX_VOXELS: u64 = 80_000;
+    let voxel_stride = if block_count > MAX_VOXELS {
+        ((block_count + MAX_VOXELS - 1) / MAX_VOXELS) as u32
+    } else {
+        1
+    };
+    let mut voxels = Vec::with_capacity(block_count.min(MAX_VOXELS) as usize);
+    let mut seen = 0u64;
+    if voxel_stride == 1 {
+        for i in 0..total_entries {
+            if let Some(idx) = packed_value(block_states, bits, i as usize) {
+                let idx = idx as usize;
+                if idx >= palette_len || is_air(&palette[idx]) {
+                    continue;
+                }
+                let i = i as i32;
+                let sx = size[0];
+                let sz = size[2];
+                voxels.push(Voxel {
+                    x: i % sx,
+                    y: i / (sx * sz),
+                    z: (i / sx) % sz,
+                    color: block_color(&palette[idx]),
+                    block: idx,
+                });
+            }
+        }
+    } else {
+        for i in 0..total_entries {
+            if let Some(idx) = packed_value(block_states, bits, i as usize) {
+                let idx = idx as usize;
+                if idx >= palette_len || is_air(&palette[idx]) {
+                    continue;
+                }
+                if seen % voxel_stride as u64 == 0 {
+                    let i = i as i32;
+                    let sx = size[0];
+                    let sz = size[2];
+                    voxels.push(Voxel {
+                        x: i % sx,
+                        y: i / (sx * sz),
+                        z: (i / sx) % sz,
+                        color: block_color(&palette[idx]),
+                        block: idx,
+                    });
+                }
+                seen += 1;
             }
         }
     }
@@ -478,5 +579,185 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         width,
         height,
         pixels,
+        blocks,
+        palette,
+        voxels,
+        voxel_stride,
     })
+}
+
+
+fn find_client_jar(game_dir: &Path) -> Option<PathBuf> {
+    let versions = game_dir.join("versions");
+    let entries = std::fs::read_dir(versions).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let jar = path.join(format!(
+            "{}.jar",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+        ));
+        if !jar.is_file() {
+            continue;
+        }
+        let modified = std::fs::metadata(&jar)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, jar));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn texture_candidates(name: &str) -> Vec<String> {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    let mut out = Vec::new();
+    let mut push = |s: String| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    push(n.to_string());
+    // Stairs/slabs/walls/etc. use their base material texture.
+    for suffix in [
+        "_stairs", "_slab", "_wall", "_fence", "_fence_gate", "_door", "_trapdoor",
+        "_button", "_pressure_plate", "_sign", "_hanging_sign",
+    ] {
+        if let Some(base) = n.strip_suffix(suffix) {
+            push(base.to_string());
+            push(format!("{base}_planks"));
+            break;
+        }
+    }
+    if n.ends_with("_block") {
+        push(n.trim_end_matches("_block").to_string());
+    }
+    out
+}
+
+fn resolve_parts(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    let candidates = texture_candidates(n);
+    let mut top = Vec::new();
+    let mut side = Vec::new();
+    let mut bottom = Vec::new();
+    match n {
+        "grass_block" => {
+            top.push("grass_block_top".to_string());
+            side.push("grass_block_side".to_string());
+            bottom.push("dirt".to_string());
+        }
+        "podzol" => {
+            top.push("podzol_top".to_string());
+            side.push("podzol_side".to_string());
+            bottom.push("dirt".to_string());
+        }
+        "mycelium" => {
+            top.push("mycelium_top".to_string());
+            side.push("mycelium_side".to_string());
+            bottom.push("dirt".to_string());
+        }
+        "farmland" => {
+            top.push("farmland".to_string());
+            side.push("dirt".to_string());
+            bottom.push("dirt".to_string());
+        }
+        "dirt_path" | "grass_path" => {
+            top.push("dirt_path_top".to_string());
+            side.push("dirt_path_side".to_string());
+            bottom.push("dirt".to_string());
+        }
+        "water" => {
+            top.push("water_still".to_string());
+            side.push("water_flow".to_string());
+            bottom.push("water_still".to_string());
+        }
+        "lava" => {
+            top.push("lava_still".to_string());
+            side.push("lava_flow".to_string());
+            bottom.push("lava_still".to_string());
+        }
+        _ if n.ends_with("_log") || n.ends_with("_wood") || n.ends_with("_stem") || n.ends_with("_hyphae") => {
+            top.push(format!("{n}_top"));
+            side.push(n.to_string());
+            bottom.push(format!("{n}_top"));
+        }
+        _ => {
+            side = candidates.clone();
+            top = candidates.clone();
+            bottom = candidates.clone();
+        }
+    }
+    if top.is_empty() {
+        top = candidates.clone();
+    }
+    if side.is_empty() {
+        side = candidates.clone();
+    }
+    if bottom.is_empty() {
+        bottom = candidates.clone();
+    }
+    (top, side, bottom)
+}
+
+fn read_png_from_zip(zip: &mut zip::ZipArchive<std::fs::File>, texture: &str) -> Option<String> {
+    for dir in ["assets/minecraft/textures/block", "assets/minecraft/textures/blocks"] {
+        let path = format!("{}/{}.png", dir, texture);
+        let Ok(mut file) = zip.by_name(&path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+            continue;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:image/png;base64,{}", b64));
+    }
+    None
+}
+
+/// Reads vanilla block textures from the user's own installed client jar.
+/// Missing textures are returned empty and the renderer falls back to colors.
+pub fn load_block_textures(game_dir: &Path, names: &[String]) -> HashMap<String, BlockTextures> {
+    let mut out = HashMap::new();
+    let Some(jar_path) = find_client_jar(game_dir) else {
+        return out;
+    };
+    let Ok(file) = std::fs::File::open(&jar_path) else {
+        return out;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return out;
+    };
+    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+    for name in names {
+        let (top, side, bottom) = resolve_parts(name);
+        let mut pick = |candidates: &[String], cache: &mut HashMap<String, Option<String>>, zip: &mut zip::ZipArchive<std::fs::File>| -> String {
+            for texture in candidates {
+                let entry = cache
+                    .entry(texture.clone())
+                    .or_insert_with(|| read_png_from_zip(zip, texture));
+                if let Some(url) = entry {
+                    return url.clone();
+                }
+            }
+            String::new()
+        };
+        let top_url = pick(&top, &mut cache, &mut zip);
+        let side_url = pick(&side, &mut cache, &mut zip);
+        let bottom_url = pick(&bottom, &mut cache, &mut zip);
+        out.insert(
+            name.clone(),
+            BlockTextures {
+                top: top_url,
+                side: side_url,
+                bottom: bottom_url,
+            },
+        );
+    }
+    out
 }

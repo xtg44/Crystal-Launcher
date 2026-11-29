@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
-import { parseLitematic, type LitematicaPreview } from '../utils/tauri.ts'
+import { getBlockTextures, parseLitematic, type BlockTextures, type LitematicaPreview } from '../utils/tauri.ts'
+import Litematica3D from './Litematica3D.vue'
+
+interface RecentFile {
+  path: string
+  name: string
+  size: [number, number, number]
+  blockCount: number
+}
 
 const { t } = useI18n()
-const canvas = ref<HTMLCanvasElement | null>(null)
 const filePath = ref('')
 const info = ref<LitematicaPreview | null>(null)
 const loading = ref(false)
 const error = ref('')
+const search = ref('')
+const recent = ref<RecentFile[]>([])
+const textures = ref<Record<string, BlockTextures>>({})
+
+const LAST_KEY = 'lumia-lab-litematic-last'
+const RECENT_KEY = 'lumia-lab-litematic-recent'
 
 const shortPath = computed(() => {
   if (!filePath.value) return ''
@@ -17,52 +30,75 @@ const shortPath = computed(() => {
   return parts.slice(-2).join('/')
 })
 
-const previewStyle = computed(() => {
-  if (!info.value) return {}
-  const width = Math.max(200, Math.min(560, info.value.width * 14))
-  return { width: `${width}px` }
+const sizeLabel = computed(() => (info.value ? info.value.size.join(' × ') : ''))
+
+const filteredBlocks = computed(() => {
+  const blocks = info.value?.blocks ?? []
+  const q = search.value.trim().toLowerCase()
+  if (!q) return blocks
+  return blocks.filter((b) => b.name.toLowerCase().includes(q))
 })
 
-const sizeLabel = computed(() => {
-  if (!info.value) return ''
-  return info.value.size.join(' × ')
-})
+const sampled = computed(() => (info.value ? info.value.voxelStride > 1 : false))
 
-async function drawPreview() {
-  await nextTick()
-  const el = canvas.value
-  const data = info.value
-  if (!el || !data) return
-  el.width = data.width
-  el.height = data.height
-  const ctx = el.getContext('2d')
-  if (!ctx) return
-  const image = ctx.createImageData(data.width, data.height)
-  for (let i = 0; i < data.pixels.length; i++) {
-    const v = data.pixels[i] >>> 0
-    const o = i * 4
-    image.data[o] = (v >>> 16) & 255
-    image.data[o + 1] = (v >>> 8) & 255
-    image.data[o + 2] = v & 255
-    image.data[o + 3] = (v >>> 24) & 255
-  }
-  ctx.putImageData(image, 0, 0)
+function toCss(value: number): string {
+  const v = value >>> 0
+  const a = (v >>> 24) & 255
+  const r = (v >>> 16) & 255
+  const g = (v >>> 8) & 255
+  const b = v & 255
+  return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
 }
 
-async function pickFile() {
-  if (loading.value) return
-  error.value = ''
+function percentage(count: number): string {
+  if (!info.value || info.value.blockCount <= 0) return '0%'
+  return `${((count / info.value.blockCount) * 100).toFixed(1)}%`
+}
+
+function readRecent(): RecentFile[] {
   try {
-    const picked = await open({
-      multiple: false,
-      directory: false,
-      filters: [{ name: 'Litematica', extensions: ['litematic'] }],
-    })
-    if (!picked || Array.isArray(picked)) return
-    filePath.value = picked
-    loading.value = true
-    info.value = await parseLitematic(picked)
-    await drawPreview()
+    const raw = localStorage.getItem(RECENT_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item) => item && typeof item.path === 'string').slice(0, 8)
+  } catch {
+    return []
+  }
+}
+
+function remember(file: RecentFile) {
+  recent.value = [file, ...recent.value.filter((item) => item.path !== file.path)].slice(0, 8)
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value))
+    localStorage.setItem(LAST_KEY, file.path)
+  } catch {
+    // localStorage 不可用时仍保留当前会话状态
+  }
+}
+
+async function loadFile(path: string, rememberFile = true) {
+  if (!path || loading.value) return
+  error.value = ''
+  filePath.value = path
+  loading.value = true
+  try {
+    const parsed = await parseLitematic(path)
+    info.value = parsed
+    textures.value = {}
+    const names = [...new Set(parsed.palette.filter((name) => !name.split(':').pop()?.endsWith('air')))]
+    try {
+      textures.value = await getBlockTextures(names)
+    } catch {
+      // 没有客户端 jar 或读取失败时继续用颜色回退
+    }
+    if (rememberFile) {
+      remember({
+        path,
+        name: parsed.name,
+        size: parsed.size,
+        blockCount: parsed.blockCount,
+      })
+    }
   } catch (err) {
     info.value = null
     error.value = err instanceof Error ? err.message : String(err)
@@ -70,6 +106,33 @@ async function pickFile() {
     loading.value = false
   }
 }
+
+async function pickFile() {
+  if (loading.value) return
+  try {
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Litematica', extensions: ['litematic'] }],
+    })
+    if (!picked || Array.isArray(picked)) return
+    await loadFile(picked)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function onRecentChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value) void loadFile(value)
+  ;(event.target as HTMLSelectElement).value = ''
+}
+
+onMounted(() => {
+  recent.value = readRecent()
+  const last = localStorage.getItem(LAST_KEY)
+  if (last) void loadFile(last, false)
+})
 </script>
 
 <template>
@@ -78,6 +141,10 @@ async function pickFile() {
       <button class="litematic-btn" :disabled="loading" @click="pickFile">
         {{ loading ? t('lab.litematicLoading') : t('lab.openLitematic') }}
       </button>
+      <select v-if="recent.length" class="litematic-recent" @change="onRecentChange">
+        <option value="">{{ t('lab.litematicRecent') }}</option>
+        <option v-for="item in recent" :key="item.path" :value="item.path">{{ item.name }}</option>
+      </select>
       <span v-if="shortPath" class="litematic-file" :title="filePath">{{ shortPath }}</span>
     </div>
 
@@ -88,28 +155,47 @@ async function pickFile() {
     </div>
 
     <div v-else class="litematic-content">
-      <aside class="litematic-meta">
-        <div class="litematic-name">{{ info.name }}</div>
-        <div v-if="info.author" class="litematic-author">{{ info.author }}</div>
-        <p v-if="info.description" class="litematic-desc">{{ info.description }}</p>
-        <dl class="litematic-stats">
+      <header class="litematic-summary">
+        <div class="litematic-title-block">
+          <h2 class="litematic-name">{{ info.name }}</h2>
+          <p v-if="info.author" class="litematic-author">{{ info.author }}</p>
+          <p v-if="info.description" class="litematic-desc">{{ info.description }}</p>
+        </div>
+        <dl class="litematic-facts">
           <div><dt>{{ t('lab.litematicSize') }}</dt><dd>{{ sizeLabel }}</dd></div>
           <div><dt>{{ t('lab.litematicBlocks') }}</dt><dd>{{ info.blockCount.toLocaleString() }}</dd></div>
-          <div><dt>{{ t('lab.litematicPalette') }}</dt><dd>{{ info.paletteSize }}</dd></div>
+          <div><dt>{{ t('lab.litematicPalette') }}</dt><dd>{{ info.blocks.length }}</dd></div>
           <div><dt>{{ t('lab.litematicRegions') }}</dt><dd>{{ info.regionCount }}</dd></div>
         </dl>
-        <p v-if="info.regionCount > 1" class="litematic-note">{{ t('lab.litematicFirstRegion') }}</p>
-      </aside>
+      </header>
 
-      <section class="litematic-preview">
-        <div class="litematic-preview-head">
-          <span>{{ t('lab.litematicPreview') }}</span>
-          <span>{{ info.width }} × {{ info.height }}</span>
-        </div>
-        <div class="litematic-canvas-wrap">
-          <canvas ref="canvas" class="litematic-canvas" :style="previewStyle"></canvas>
-        </div>
-      </section>
+      <div class="litematic-columns">
+        <aside class="litematic-blocks">
+          <div class="litematic-blocks-head">
+            <span>{{ t('lab.litematicBlocksTitle') }}</span>
+            <input v-model="search" type="search" :placeholder="t('lab.litematicSearch')" />
+          </div>
+          <div class="litematic-block-list">
+            <div v-if="!filteredBlocks.length" class="litematic-block-empty">{{ t('lab.litematicNoMatch') }}</div>
+            <div v-for="block in filteredBlocks" :key="block.name" class="litematic-block-row">
+              <span class="litematic-swatch" :style="{ background: toCss(block.color) }"></span>
+              <span class="litematic-block-name" :title="block.name">{{ block.name }}</span>
+              <span class="litematic-block-count">{{ block.count.toLocaleString() }}</span>
+              <span class="litematic-block-percent">{{ percentage(block.count) }}</span>
+            </div>
+          </div>
+        </aside>
+
+        <section class="litematic-viewport">
+          <Litematica3D :voxels="info.voxels" :size="info.size" :palette="info.palette" :textures="textures" />
+          <span class="litematic-hint">{{ t('lab.litematic3DHint') }}</span>
+        </section>
+      </div>
+
+      <p v-if="sampled" class="litematic-note">
+        {{ t('lab.litematicSampled', { n: info.voxelStride }) }}
+      </p>
+      <p v-if="info.regionCount > 1" class="litematic-note">{{ t('lab.litematicFirstRegion') }}</p>
     </div>
   </div>
 </template>
@@ -121,15 +207,15 @@ async function pickFile() {
   flex-direction: column;
   min-height: 0;
   overflow: auto;
-  padding: 18px 24px 28px;
+  padding: 18px 24px 24px;
 }
 
 .litematic-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .litematic-btn {
@@ -147,6 +233,18 @@ async function pickFile() {
 
 .litematic-btn:disabled { opacity: 0.55; cursor: default; }
 .litematic-btn:active { transform: scale(0.98); }
+
+.litematic-recent {
+  height: 32px;
+  max-width: 180px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--input-bg);
+  color: var(--text-color);
+  font: inherit;
+  font-size: 12px;
+}
 
 .litematic-file {
   min-width: 0;
@@ -171,118 +269,203 @@ async function pickFile() {
 .litematic-error { color: #b42318; }
 
 .litematic-content {
-  display: grid;
-  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
 }
 
-.litematic-meta {
-  min-width: 0;
-  padding: 16px;
+.litematic-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 28px;
+  padding: 16px 18px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
 }
 
+.litematic-title-block { min-width: 0; }
 .litematic-name {
-  font-size: 16px;
-  font-weight: 600;
+  margin: 0;
   color: var(--text-color);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
 
 .litematic-author {
-  margin-top: 4px;
+  margin: 4px 0 0;
   color: var(--label-color);
   font-size: 11px;
 }
 
 .litematic-desc {
-  margin: 12px 0 0;
+  margin: 8px 0 0;
+  max-width: 46ch;
   color: var(--label-color);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 
-.litematic-stats {
+.litematic-facts {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 18px 0 0;
-}
-
-.litematic-stats > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--border-color);
-  padding-top: 8px;
-}
-
-.litematic-stats dt {
-  color: var(--label-color);
-  font-size: 11px;
-}
-
-.litematic-stats dd {
+  flex-wrap: wrap;
+  gap: 18px;
   margin: 0;
+  align-content: flex-start;
+}
+
+.litematic-facts div { min-width: 64px; }
+.litematic-facts dt {
+  color: var(--label-color);
+  font-size: 10px;
+}
+.litematic-facts dd {
+  margin: 3px 0 0;
   color: var(--text-color);
   font-family: ui-monospace, 'SFMono-Regular', monospace;
-  font-size: 11px;
-  text-align: right;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
-.litematic-note {
-  margin: 12px 0 0;
-  color: var(--label-color);
-  font-size: 10.5px;
-  line-height: 1.5;
+.litematic-columns {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 14px;
+  min-height: 360px;
+  height: min(520px, calc(100vh - 320px));
 }
 
-.litematic-preview {
-  min-width: 0;
+.litematic-blocks {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
   overflow: hidden;
 }
 
-.litematic-preview-head {
+.litematic-blocks-head {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border-color);
   color: var(--label-color);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.litematic-blocks-head input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  outline: none;
+  background: var(--input-bg);
+  color: var(--text-color);
+  font: inherit;
+  font-size: 11px;
+}
+
+.litematic-blocks-head input:focus { border-color: var(--accent-color); }
+
+.litematic-block-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.litematic-block-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto 42px;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 11px;
+}
+
+.litematic-block-row:last-child { border-bottom: 0; }
+.litematic-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.litematic-block-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-color);
   font-family: ui-monospace, 'SFMono-Regular', monospace;
   font-size: 10.5px;
 }
 
-.litematic-canvas-wrap {
-  display: grid;
-  place-items: center;
-  min-height: 260px;
-  max-height: calc(100vh - 280px);
-  overflow: auto;
-  padding: 18px;
-  background: var(--button-bg);
+.litematic-block-count {
+  color: var(--text-color);
+  font-family: ui-monospace, 'SFMono-Regular', monospace;
+  font-size: 10.5px;
+  text-align: right;
 }
 
-.litematic-canvas {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  image-rendering: pixelated;
-  background: var(--input-bg);
-  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08);
+.litematic-block-percent {
+  color: var(--label-color);
+  font-family: ui-monospace, 'SFMono-Regular', monospace;
+  font-size: 10px;
+  text-align: right;
+}
+
+.litematic-block-empty {
+  padding: 24px 12px;
+  color: var(--label-color);
+  font-size: 11px;
+  text-align: center;
+}
+
+.litematic-viewport {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--button-bg);
+  overflow: hidden;
+}
+
+.litematic-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  color: var(--label-color);
+  font-family: ui-monospace, 'SFMono-Regular', monospace;
+  font-size: 9.5px;
+  pointer-events: none;
+}
+
+.litematic-note {
+  margin: -4px 0 0;
+  color: var(--label-color);
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 @media (max-width: 760px) {
-  .litematic-view { padding: 14px 16px 22px; }
-  .litematic-content { grid-template-columns: 1fr; }
-  .litematic-canvas-wrap { max-height: none; }
+  .litematic-view { padding: 14px 16px 20px; }
+  .litematic-summary { flex-direction: column; gap: 12px; }
+  .litematic-columns {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .litematic-blocks { max-height: 240px; }
+  .litematic-viewport { height: 360px; }
 }
 </style>

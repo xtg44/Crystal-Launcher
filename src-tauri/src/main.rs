@@ -9767,6 +9767,16 @@ fn skin_data_url(path: String) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+/// 实验室：从用户自己的客户端 jar 读取方块贴图（不随启动器分发）。
+#[tauri::command]
+async fn get_block_textures(
+    app_handle: tauri::AppHandle,
+    names: Vec<String>,
+) -> Result<HashMap<String, litematic::BlockTextures>, String> {
+    let game_dir = get_game_dir(&app_handle).await;
+    Ok(litematic::load_block_textures(&game_dir, &names))
+}
+
 /// 实验室：解析 .litematic，返回元数据与顶层俯视预览。
 #[tauri::command]
 fn parse_litematic(path: String) -> Result<litematic::LitematicaPreview, String> {
@@ -11066,6 +11076,7 @@ fn main() {
             skin_data_url,
             save_csl_local_skin,
             parse_litematic,
+            get_block_textures,
             clear_offline_skin,
             reset_minecraft_skin,
             upload_minecraft_skin,

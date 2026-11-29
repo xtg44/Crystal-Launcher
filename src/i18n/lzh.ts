@@ -144,6 +144,12 @@ export const lzh = {
     litematicPalette: '方塊之種',
     litematicRegions: '區域',
     litematicPreview: '頂層之預',
+    litematicRecent: '近所開',
+    litematicBlocksTitle: '方塊之細',
+    litematicSearch: '搜方塊',
+    litematicNoMatch: '無合者',
+    litematic3DHint: '曳轉 · 輪縮',
+    litematicSampled: '方塊繁多，三維之預每 {n} 取一；統計仍全。',
     litematicFirstRegion: '多區之投影，今唯預其首區。',
 
     mapComingSoon: '輿圖之能，方興未艾',

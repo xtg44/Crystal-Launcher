@@ -194,6 +194,21 @@ export interface LitematicaPreview {
   height: number
   /** 0xAARRGGBB */
   pixels: number[]
+  blocks: Array<{ name: string; count: number; color: number }>
+  palette: string[]
+  voxels: Array<{ x: number; y: number; z: number; color: number; block: number }>
+  voxelStride: number
+}
+
+export interface BlockTextures {
+  top: string
+  side: string
+  bottom: string
+}
+
+/** 实验室：从用户自己的客户端 jar 读取方块贴图 */
+export async function getBlockTextures(names: string[]): Promise<Record<string, BlockTextures>> {
+  return await invoke('get_block_textures', { names })
 }
 
 /** 实验室：解析 .litematic 顶层结构和俯视预览 */
