@@ -150,6 +150,7 @@ theme: '主题设置',
     litematicNoMatch: '没有匹配的方块',
     litematic3DHint: '拖动旋转 · 滚轮缩放',
     litematicSampled: '方块过多，3D 预览每 {n} 个采样一个；统计仍完整。',
+    litematicNoTextures: '没有找到客户端 jar 或 assets，当前使用颜色回退；安装对应版本后会自动读取贴图。',
     litematicFirstRegion: '多区域投影目前预览第一个区域。',
 
     mapComingSoon: '地图功能开发中，敬请期待',

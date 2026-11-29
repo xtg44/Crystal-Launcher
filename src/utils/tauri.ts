@@ -196,6 +196,7 @@ export interface LitematicaPreview {
   pixels: number[]
   blocks: Array<{ name: string; count: number; color: number }>
   palette: string[]
+  paletteProperties: Array<Record<string, string>>
   voxels: Array<{ x: number; y: number; z: number; color: number; block: number }>
   voxelStride: number
 }

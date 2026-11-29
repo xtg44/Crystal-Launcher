@@ -152,6 +152,7 @@ theme: '테마 설정',
     litematicNoMatch: '일치하는 블록 없음',
     litematic3DHint: '드래그로 회전 · 휠로 확대/축소',
     litematicSampled: '블록이 많아 3D 미리보기는 {n}개마다 샘플링합니다. 집계는 전체입니다.',
+    litematicNoTextures: '클라이언트 jar 또는 assets를 찾지 못해 색상으로 표시합니다. 해당 버전을 설치하면 텍스처를 자동으로 불러옵니다.',
     litematicFirstRegion: '여러 영역이 있는 도면은 현재 첫 영역만 미리 봅니다.',
 
     mapComingSoon: '지도 기능은 개발 중입니다',

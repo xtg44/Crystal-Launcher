@@ -152,6 +152,7 @@ theme: '主題設定',
     litematicNoMatch: '沒有符合的方塊',
     litematic3DHint: '拖曳旋轉 · 滾輪縮放',
     litematicSampled: '方塊過多，3D 預覽每 {n} 個取樣一個；統計仍完整。',
+    litematicNoTextures: '找不到客戶端 jar 或 assets，目前使用顏色回退；安裝對應版本後會自動讀取貼圖。',
     litematicFirstRegion: '多區域投影目前預覽第一個區域。',
 
     mapComingSoon: '地圖功能開發緊，敬請期待',

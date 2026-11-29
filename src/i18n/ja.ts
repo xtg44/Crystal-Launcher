@@ -152,6 +152,7 @@ theme: 'テーマ設定',
     litematicNoMatch: '一致するブロックなし',
     litematic3DHint: 'ドラッグで回転 · ホイールでズーム',
     litematicSampled: 'ブロックが多いため、3D プレビューは {n} 個ごとにサンプリングします。集計は完全です。',
+    litematicNoTextures: 'クライアント jar または assets が見つからないため、色で表示しています。対応バージョンをインストールすると自動でテクスチャを読み込みます。',
     litematicFirstRegion: '複数リージョンの投影は現在最初のリージョンのみプレビューします。',
 
     mapComingSoon: 'マップ機能は開発中です',

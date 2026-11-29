@@ -20,6 +20,7 @@ const error = ref('')
 const search = ref('')
 const recent = ref<RecentFile[]>([])
 const textures = ref<Record<string, BlockTextures>>({})
+const noTextures = ref(false)
 
 const LAST_KEY = 'lumia-lab-litematic-last'
 const RECENT_KEY = 'lumia-lab-litematic-recent'
@@ -85,12 +86,16 @@ async function loadFile(path: string, rememberFile = true) {
     const parsed = await parseLitematic(path)
     info.value = parsed
     textures.value = {}
+    noTextures.value = false
     const names = [...new Set(parsed.palette.filter((name) => !name.split(':').pop()?.endsWith('air')))]
     try {
       textures.value = await getBlockTextures(names)
     } catch {
-      // 没有客户端 jar 或读取失败时继续用颜色回退
+      // 没有客户端 jar / 资源文件时继续用颜色回退
     }
+    noTextures.value = !Object.values(textures.value).some(
+      (entry) => entry.side || entry.top || entry.bottom,
+    )
     if (rememberFile) {
       remember({
         path,
@@ -187,11 +192,12 @@ onMounted(() => {
         </aside>
 
         <section class="litematic-viewport">
-          <Litematica3D :voxels="info.voxels" :size="info.size" :palette="info.palette" :textures="textures" />
+          <Litematica3D :voxels="info.voxels" :size="info.size" :palette="info.palette" :palette-properties="info.paletteProperties" :textures="textures" />
           <span class="litematic-hint">{{ t('lab.litematic3DHint') }}</span>
         </section>
       </div>
 
+      <p v-if="noTextures" class="litematic-note">{{ t('lab.litematicNoTextures') }}</p>
       <p v-if="sampled" class="litematic-note">
         {{ t('lab.litematicSampled', { n: info.voxelStride }) }}
       </p>

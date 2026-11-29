@@ -150,6 +150,7 @@ export const lzh = {
     litematicNoMatch: '無合者',
     litematic3DHint: '曳轉 · 輪縮',
     litematicSampled: '方塊繁多，三維之預每 {n} 取一；統計仍全。',
+    litematicNoTextures: '未得客戶端 jar 或 assets，今以顏色代之；裝其版本則自取貼圖。',
     litematicFirstRegion: '多區之投影，今唯預其首區。',
 
     mapComingSoon: '輿圖之能，方興未艾',

@@ -214,6 +214,7 @@ pub struct LitematicaPreview {
     pub pixels: Vec<u32>,
     pub blocks: Vec<BlockCount>,
     pub palette: Vec<String>,
+    pub palette_properties: Vec<HashMap<String, String>>,
     pub voxels: Vec<Voxel>,
     pub voxel_stride: u32,
 }
@@ -272,7 +273,20 @@ fn rgb(r: u8, g: u8, b: u8, a: u8) -> u32 {
 
 fn block_color(name: &str) -> u32 {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    // Stairs/slabs/walls/fences inherit the base material's swatch.
+    for suffix in ["_stairs", "_slab", "_wall", "_fence", "_fence_gate", "_door", "_trapdoor"] {
+        if let Some(base) = n.strip_suffix(suffix) {
+            let base = match base {
+                "oak" | "spruce" | "birch" | "jungle" | "acacia" | "dark_oak" | "mangrove" | "cherry" => format!("{base}_planks"),
+                _ => base.to_string(),
+            };
+            return block_color(&base);
+        }
+    }
     let c = match n {
+        "redstone_wire" => (220, 30, 20, 255),
+        "redstone_torch" | "redstone_wall_torch" => (190, 30, 20, 255),
+        "repeater" | "comparator" => (120, 120, 120, 255),
         "air" | "cave_air" | "void_air" | "structure_void" | "barrier" | "light" => return 0,
         "grass_block" | "grass" => (106, 153, 74, 255),
         "dirt" | "coarse_dirt" | "rooted_dirt" | "mud" => (138, 90, 59, 255),
@@ -420,24 +434,36 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
     };
     let _ = region_name;
 
-    let palette: Vec<String> = region
+    let palette_entries: Vec<(String, HashMap<String, String>)> = region
         .get("BlockStatePalette")
         .and_then(|v| v.list())
         .map(|list| {
             list.iter()
                 .filter_map(|entry| {
-                    entry
-                        .compound()
-                        .and_then(|c| c.get("Name"))
+                    let compound = entry.compound()?;
+                    let name = compound
+                        .get("Name")
                         .and_then(|v| v.string())
-                        .map(|s| s.to_string())
+                        .map(|s| s.to_string())?;
+                    let mut props = HashMap::new();
+                    if let Some(properties) = compound.get("Properties").and_then(|v| v.compound()) {
+                        for (key, value) in properties {
+                            if let Some(value) = value.string() {
+                                props.insert(key.clone(), value.to_string());
+                            }
+                        }
+                    }
+                    Some((name, props))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    if palette.is_empty() {
+    if palette_entries.is_empty() {
         return Err("投影的方块调色板为空".to_string());
     }
+    let palette: Vec<String> = palette_entries.iter().map(|(name, _)| name.clone()).collect();
+    let palette_properties: Vec<HashMap<String, String>> =
+        palette_entries.into_iter().map(|(_, props)| props).collect();
 
     let mut size = [1i32, 1, 1];
     if let Some(arr) = region.get("Size").and_then(|v| v.int_array()) {
@@ -581,6 +607,7 @@ pub fn parse(path: &Path) -> Result<LitematicaPreview, String> {
         pixels,
         blocks,
         palette,
+        palette_properties,
         voxels,
         voxel_stride,
     })
@@ -681,6 +708,31 @@ fn resolve_parts(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
             side.push("lava_flow".to_string());
             bottom.push("lava_still".to_string());
         }
+        "redstone_wire" => {
+            top.push("redstone_dust_dot".to_string());
+            side.push("redstone_dust_dot".to_string());
+            bottom.push("redstone_dust_dot".to_string());
+        }
+        "redstone_torch" | "redstone_wall_torch" => {
+            top.push("redstone_torch".to_string());
+            side.push("redstone_torch".to_string());
+            bottom.push("redstone_torch".to_string());
+        }
+        "repeater" => {
+            top.push("repeater".to_string());
+            side.push("stone".to_string());
+            bottom.push("stone".to_string());
+        }
+        "comparator" => {
+            top.push("comparator".to_string());
+            side.push("stone".to_string());
+            bottom.push("stone".to_string());
+        }
+        "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
+            top.push(n.to_string());
+            side.push(n.to_string());
+            bottom.push(n.to_string());
+        }
         _ if n.ends_with("_log") || n.ends_with("_wood") || n.ends_with("_stem") || n.ends_with("_hyphae") => {
             top.push(format!("{n}_top"));
             side.push(n.to_string());
@@ -704,6 +756,19 @@ fn resolve_parts(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     (top, side, bottom)
 }
 
+enum TextureSource {
+    Jar(zip::ZipArchive<std::fs::File>),
+    Assets {
+        objects: PathBuf,
+        index: HashMap<String, String>,
+    },
+}
+
+fn png_data_url(bytes: &[u8]) -> String {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:image/png;base64,{}", b64)
+}
+
 fn read_png_from_zip(zip: &mut zip::ZipArchive<std::fs::File>, texture: &str) -> Option<String> {
     for dir in ["assets/minecraft/textures/block", "assets/minecraft/textures/blocks"] {
         let path = format!("{}/{}.png", dir, texture);
@@ -714,8 +779,55 @@ fn read_png_from_zip(zip: &mut zip::ZipArchive<std::fs::File>, texture: &str) ->
         if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
             continue;
         }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        return Some(format!("data:image/png;base64,{}", b64));
+        return Some(png_data_url(&bytes));
+    }
+    None
+}
+
+fn find_asset_index(assets: &Path) -> Option<(PathBuf, HashMap<String, String>)> {
+    let indexes = assets.join("indexes");
+    let entries = std::fs::read_dir(&indexes).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|v| v.to_str()) != Some("json") {
+            continue;
+        }
+        let modified = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, path));
+        }
+    }
+    let (_, path) = best?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let objects = value.get("objects")?.as_object()?;
+    let mut map = HashMap::new();
+    for (key, value) in objects {
+        if let Some(hash) = value.get("hash").and_then(|v| v.as_str()) {
+            map.insert(key.clone(), hash.to_string());
+        }
+    }
+    Some((assets.join("objects"), map))
+}
+
+fn read_png_from_assets(objects: &Path, index: &HashMap<String, String>, texture: &str) -> Option<String> {
+    for dir in ["minecraft/textures/block", "minecraft/textures/blocks"] {
+        let key = format!("{}/{}.png", dir, texture);
+        let Some(hash) = index.get(&key) else {
+            continue;
+        };
+        if hash.len() < 2 {
+            continue;
+        }
+        let path = objects.join(&hash[0..2]).join(hash);
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                return Some(png_data_url(&bytes));
+            }
+        }
     }
     None
 }
@@ -724,32 +836,44 @@ fn read_png_from_zip(zip: &mut zip::ZipArchive<std::fs::File>, texture: &str) ->
 /// Missing textures are returned empty and the renderer falls back to colors.
 pub fn load_block_textures(game_dir: &Path, names: &[String]) -> HashMap<String, BlockTextures> {
     let mut out = HashMap::new();
-    let Some(jar_path) = find_client_jar(game_dir) else {
-        return out;
+    let mut source = if let Some(jar_path) = find_client_jar(game_dir) {
+        std::fs::File::open(&jar_path)
+            .ok()
+            .and_then(|file| zip::ZipArchive::new(file).ok())
+            .map(TextureSource::Jar)
+    } else {
+        None
     };
-    let Ok(file) = std::fs::File::open(&jar_path) else {
-        return out;
-    };
-    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+    if source.is_none() {
+        source = find_asset_index(&game_dir.join("assets")).map(|(objects, index)| {
+            TextureSource::Assets { objects, index }
+        });
+    }
+    let Some(source) = source.as_mut() else {
         return out;
     };
     let mut cache: HashMap<String, Option<String>> = HashMap::new();
     for name in names {
         let (top, side, bottom) = resolve_parts(name);
-        let mut pick = |candidates: &[String], cache: &mut HashMap<String, Option<String>>, zip: &mut zip::ZipArchive<std::fs::File>| -> String {
+        let mut pick = |candidates: &[String], cache: &mut HashMap<String, Option<String>>, source: &mut TextureSource| -> String {
             for texture in candidates {
                 let entry = cache
                     .entry(texture.clone())
-                    .or_insert_with(|| read_png_from_zip(zip, texture));
+                    .or_insert_with(|| match source {
+                        TextureSource::Jar(zip) => read_png_from_zip(zip, texture),
+                        TextureSource::Assets { objects, index } => {
+                            read_png_from_assets(objects, index, texture)
+                        }
+                    });
                 if let Some(url) = entry {
                     return url.clone();
                 }
             }
             String::new()
         };
-        let top_url = pick(&top, &mut cache, &mut zip);
-        let side_url = pick(&side, &mut cache, &mut zip);
-        let bottom_url = pick(&bottom, &mut cache, &mut zip);
+        let top_url = pick(&top, &mut cache, source);
+        let side_url = pick(&side, &mut cache, source);
+        let bottom_url = pick(&bottom, &mut cache, source);
         out.insert(
             name.clone(),
             BlockTextures {

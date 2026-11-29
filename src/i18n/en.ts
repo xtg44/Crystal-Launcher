@@ -152,6 +152,7 @@ theme: 'Theme Settings',
     litematicNoMatch: 'No matching blocks',
     litematic3DHint: 'Drag to rotate · Scroll to zoom',
     litematicSampled: 'Too many blocks; the 3D view samples every {n}th block. Counts remain complete.',
+    litematicNoTextures: 'No client jar or assets were found, so colors are used instead. Textures load automatically once the matching version is installed.',
     litematicFirstRegion: 'Multi-region schematics currently preview the first region.',
 
     mapComingSoon: 'Map features are under development, stay tuned',

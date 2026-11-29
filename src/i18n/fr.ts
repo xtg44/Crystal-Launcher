@@ -152,6 +152,7 @@ theme: 'Thème',
     litematicNoMatch: 'Aucun bloc correspondant',
     litematic3DHint: 'Glisser pour tourner · Molette pour zoomer',
     litematicSampled: 'Trop de blocs : la vue 3D échantillonne un bloc sur {n}. Les totaux restent complets.',
+    litematicNoTextures: 'Aucun jar client ni assets trouvé ; les couleurs remplacent les textures. Elles se chargeront dès que la version correspondante sera installée.',
     litematicFirstRegion: 'Les schémas multi-régions n’affichent pour l’instant que la première région.',
 
     mapComingSoon: 'Fonctionnalités de cartes en développement',
