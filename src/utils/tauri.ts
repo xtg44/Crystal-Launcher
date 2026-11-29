@@ -182,6 +182,11 @@ export async function saveOfflineSkin(sourcePath: string): Promise<string> {
   return await invoke('save_offline_skin', { sourcePath })
 }
 
+/** 离线模式：把皮肤写入所有版本的 CustomSkinLoader 本地皮肤目录（不安装模组） */
+export async function saveCslLocalSkin(sourcePath: string): Promise<number> {
+  return await invoke('save_csl_local_skin', { sourcePath })
+}
+
 /** 正版账号：上传 Minecraft 皮肤（variant: classic / slim） */
 export async function uploadMinecraftSkin(sourcePath: string, variant: string): Promise<void> {
   await invoke('upload_minecraft_skin', { sourcePath, variant })
