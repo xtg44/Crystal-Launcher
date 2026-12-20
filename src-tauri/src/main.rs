@@ -1,16 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod auth;
 mod blockmodels;
+mod crystal;
 mod litematic;
-mod lumi;
 mod music;
 mod plugins;
 #[cfg(target_os = "macos")]
 mod touchbar;
 mod updater;
 
-use auth::DeviceCodeState;
+use crystal_core::auth::{self, DeviceCodeState};
 use crystal_core::net::{ModSearchResult, url_encode};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -159,6 +158,9 @@ pub struct AppConfig {
     /// 用户当前选择的离线模式（即使已登录正版也保留，用于页面切换后保持状态）
     #[serde(default)]
     pub prefer_offline: bool,
+    /// 每个版本的累计游玩时长（秒），key = 版本名 —— 各版本独立统计
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub playtimes: HashMap<String, u64>,
 }
 
 fn default_true() -> bool {
@@ -230,6 +232,7 @@ impl Default for AppConfig {
             header_color: None,
             offline_skin_path: None,
             prefer_offline: false,
+            playtimes: HashMap::new(),
         }
     }
 }
@@ -920,7 +923,7 @@ async fn get_versions() -> Result<Vec<VersionManifestItem>, String> {
 #[derive(Serialize)]
 struct LocalVersionInfo {
     name: String,
-    loader: String, // "vanilla" | "fabric" | "forge" | "neoforge"
+    loader: String, // "vanilla" | "fabric" | "forge" | "neoforge" | "quilt"
 }
 
 // 根据版本 json 内容判断加载器类型（PCL2 做法：读 json 而非目录名）
@@ -5139,6 +5142,18 @@ async fn rename_version(
             }
         }
     }
+
+    // 版本改名后把游玩时长跟着搬家，否则统计看起来"被清零"
+    {
+        let state = app_handle.state::<AppState>();
+        let mut config = state.config.lock().await;
+        if let Some(secs) = config.playtimes.remove(&old_name) {
+            *config.playtimes.entry(new_name.clone()).or_insert(0) += secs;
+            if let Err(e) = write_config(&state, &config) {
+                eprintln!("[游玩时长] 改名后写配置失败: {e}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -7150,6 +7165,20 @@ async fn terracotta_reset_if_busy(port: u32) -> Result<(), String> {
 #[tauri::command]
 fn is_game_running() -> bool {
     GAME_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 把本次游玩时长累计到对应版本（秒）并立刻写回配置。
+/// 每个版本单独一条记录，写在 AppConfig.playtimes 里（版本名 → 秒）。
+async fn accumulate_playtime(app: &tauri::AppHandle, version: &str, secs: u64) {
+    if secs == 0 || version.trim().is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let mut config = state.config.lock().await;
+    *config.playtimes.entry(version.to_string()).or_insert(0) += secs;
+    if let Err(e) = write_config(&state, &config) {
+        eprintln!("[游玩时长] 写配置失败: {e}");
+    }
 }
 
 /// 停止扫描/退出房间，回到等待状态（参考 HMCL 的 setWaiting：GET /state/ide）
@@ -9259,6 +9288,10 @@ launcher_version:0.1.0
         eprintln!("[启动] 完整命令: {} {}", program, args.join(" "));
     }
 
+    let launched_at = Instant::now();
+    let playtime_version = version.clone();
+    let playtime_app = app_handle.clone();
+
     let mut child = final_cmd
         .spawn()
         .map_err(|e| {
@@ -9285,6 +9318,9 @@ launcher_version:0.1.0
             let status = child.wait();
             process_alive.store(false, Ordering::SeqCst);
             GAME_RUNNING.store(false, Ordering::SeqCst);
+            // 进程退出即结算本次游玩时长（版本管理里能看到累计值）
+            accumulate_playtime(&playtime_app, &playtime_version, launched_at.elapsed().as_secs())
+                .await;
             match status {
                 Ok(exit_code) => {
                     let _ = window.emit("launch-status", json!({
@@ -9590,6 +9626,14 @@ async fn get_config(app_handle: tauri::AppHandle) -> Result<AppConfig, String> {
     let state = app_handle.state::<AppState>();
     let config = state.config.lock().await;
     Ok(config.clone())
+}
+
+/// 某个版本的累计游玩时长（秒）
+#[tauri::command]
+async fn get_playtime(app_handle: tauri::AppHandle, version: String) -> Result<u64, String> {
+    let state = app_handle.state::<AppState>();
+    let config = state.config.lock().await;
+    Ok(config.playtimes.get(&version).copied().unwrap_or(0))
 }
 
 // ========== 7. 保存配置 ==========
@@ -10707,14 +10751,27 @@ async fn open_url(url: String) -> Result<(), String> {
     open::that(&url).map_err(|e| format!("打开网页失败: {}", e))
 }
 
-#[tauri::command]
-async fn start_device_auth(state: tauri::State<'_, AppState>) -> Result<auth::AuthResult, String> {
-    let client = reqwest::Client::builder()
+/// 登录相关请求统一用的 HTTP 客户端：UA 与超时只在这里定义，别再各写一份
+fn auth_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent("Crystal-Launcher/0.1")
         .timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+        .map_err(|e| format!("创建网络客户端失败: {}", e))
+}
 
+/// 把配置写回磁盘。调用方必须已经持有 config 锁（传进来的就是锁里的那份）
+fn write_config(state: &AppState, config: &AppConfig) -> Result<(), String> {
+    if let Some(parent) = state.config_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    fs::write(&state.config_path, json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_device_auth(state: tauri::State<'_, AppState>) -> Result<auth::AuthResult, String> {
+    let client = auth_http_client()?;
     let device = auth::request_device_code(&client).await?;
 
     // 存储设备代码状态
@@ -10728,16 +10785,11 @@ async fn start_device_auth(state: tauri::State<'_, AppState>) -> Result<auth::Au
     // 打开浏览器
     let _ = open::that(&device.verification_uri);
 
-    Ok(auth::AuthResult {
-        success: false,
-        uuid: None,
-        username: None,
-        access_token: None,
-        error: None,
-        user_code: Some(device.user_code),
-        verification_uri: Some(device.verification_uri),
-        message: Some("请在浏览器中输入代码".to_string()),
-    })
+    Ok(auth::AuthResult::device_prompt(
+        device.user_code,
+        device.verification_uri,
+        "请在浏览器中输入代码",
+    ))
 }
 
 // ========== 11. 轮询设备认证 ==========
@@ -10755,69 +10807,48 @@ async fn poll_device_auth(
         dc.device_code.clone()
     };
 
-    let client = reqwest::Client::builder()
-        .user_agent("Crystal-Launcher/0.1")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+    let client = auth_http_client()?;
 
     match auth::poll_for_token(&client, &device_code).await {
         Ok(token) => {
-            let ms_token = token.access_token.clone();
-            let refresh = token.refresh_token.clone();
-
-            match auth::ms_token_to_mc_profile(&client, &ms_token).await {
+            match auth::ms_token_to_mc_profile(&client, &token.access_token).await {
                 Ok((profile, mc_auth)) => {
                     // 保存到配置
                     let mut config = state.config.lock().await;
-                    config.ms_refresh_token = refresh.or_else(|| config.ms_refresh_token.clone());
+                    config.ms_refresh_token = token
+                        .refresh_token
+                        .or_else(|| config.ms_refresh_token.clone());
                     config.ms_access_token = Some(mc_auth.access_token);
                     config.ms_uuid = Some(profile.id.clone());
                     config.ms_username = Some(profile.name.clone());
                     config.username = profile.name.clone();
-
-                    let json = serde_json::to_string_pretty(&*config).map_err(|e| e.to_string())?;
-                    fs::write(&state.config_path, json).map_err(|e| e.to_string())?;
+                    let access_token = config.ms_access_token.clone();
+                    write_config(&state, &config)?;
+                    drop(config);
 
                     // 清除设备代码
-                    let mut dc = state.device_code.lock().await;
-                    *dc = None;
+                    *state.device_code.lock().await = None;
 
-                    Ok(auth::AuthResult {
-                        success: true,
-                        uuid: Some(profile.id),
-                        username: Some(profile.name),
-                        access_token: config.ms_access_token.clone(),
-                        error: None,
-                        user_code: None,
-                        verification_uri: None,
-                        message: Some("登录成功".to_string()),
-                    })
+                    Ok(auth::AuthResult::logged_in(
+                        profile.id,
+                        profile.name,
+                        access_token,
+                        Some("登录成功".to_string()),
+                    ))
                 }
                 Err(e) => {
-                    let mut dc = state.device_code.lock().await;
-                    *dc = None;
+                    *state.device_code.lock().await = None;
                     Err(e)
                 }
             }
         }
+        // 这两个是"还没授权完"，不是错误：继续轮询
+        Err(e) if e == "authorization_pending" || e == "slow_down" => {
+            Ok(auth::AuthResult::prompt("等待用户授权..."))
+        }
         Err(e) => {
-            if e == "authorization_pending" || e == "slow_down" {
-                Ok(auth::AuthResult {
-                    success: false,
-                    uuid: None,
-                    username: None,
-                    access_token: None,
-                    error: None,
-                    user_code: None,
-                    verification_uri: None,
-                    message: Some("等待用户授权...".to_string()),
-                })
-            } else {
-                let mut dc = state.device_code.lock().await;
-                *dc = None;
-                Err(e)
-            }
+            *state.device_code.lock().await = None;
+            Err(e)
         }
     }
 }
@@ -10835,73 +10866,41 @@ async fn check_auth_status(state: tauri::State<'_, AppState>) -> Result<auth::Au
         )
     };
 
-    match (refresh, name, uuid) {
-        (Some(refresh), Some(name), Some(uuid)) => {
-            let client = reqwest::Client::builder()
-                .user_agent("Crystal-Launcher/0.1")
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+    let (Some(refresh), Some(name), Some(uuid)) = (refresh, name, uuid) else {
+        return Ok(auth::AuthResult::prompt("未登录"));
+    };
 
-            match auth::refresh_access_token(&client, &refresh).await {
-                Ok(token) => {
-                    match auth::ms_token_to_mc_profile(&client, &token.access_token).await {
-                        Ok((profile, mc_auth)) => {
-                            let mut config = state.config.lock().await;
-                            config.ms_refresh_token = token.refresh_token.or(Some(refresh));
-                            config.ms_access_token = Some(mc_auth.access_token);
-                            config.ms_uuid = Some(profile.id.clone());
-                            config.ms_username = Some(profile.name.clone());
-                            config.username = profile.name.clone();
+    let client = auth_http_client()?;
+    match auth::refresh_access_token(&client, &refresh).await {
+        Ok(token) => {
+            match auth::ms_token_to_mc_profile(&client, &token.access_token).await {
+                Ok((profile, mc_auth)) => {
+                    let mut config = state.config.lock().await;
+                    config.ms_refresh_token = token.refresh_token.or(Some(refresh));
+                    config.ms_access_token = Some(mc_auth.access_token);
+                    config.ms_uuid = Some(profile.id.clone());
+                    config.ms_username = Some(profile.name.clone());
+                    config.username = profile.name.clone();
+                    let access_token = config.ms_access_token.clone();
+                    write_config(&state, &config)?;
 
-                            let json = serde_json::to_string_pretty(&*config).map_err(|e| e.to_string())?;
-                            fs::write(&state.config_path, json).map_err(|e| e.to_string())?;
-
-                            Ok(auth::AuthResult {
-                                success: true,
-                                uuid: Some(profile.id),
-                                username: Some(profile.name),
-                                access_token: config.ms_access_token.clone(),
-                                error: None,
-                                user_code: None,
-                                verification_uri: None,
-                                message: None,
-                            })
-                        }
-                        Err(e) => Ok(auth::AuthResult {
-                            success: true,
-                            uuid: Some(uuid.clone()),
-                            username: Some(name.clone()),
-                            access_token: cached_token.clone(),
-                            error: None,
-                            user_code: None,
-                            verification_uri: None,
-                            message: Some(format!("Token 刷新成功但获取玩家信息失败: {}", e)),
-                        }),
-                    }
+                    Ok(auth::AuthResult::logged_in(profile.id, profile.name, access_token, None))
                 }
-                Err(_) => Ok(auth::AuthResult {
-                    success: true,
-                    uuid: Some(uuid.clone()),
-                    username: Some(name.clone()),
-                    access_token: cached_token.clone(),
-                    error: None,
-                    user_code: None,
-                    verification_uri: None,
-                    message: Some("Token 可能已过期，请重新登录".to_string()),
-                }),
+                // 刷新成功但拉不到玩家信息：沿用配置里的账号信息，别把用户踢下线
+                Err(e) => Ok(auth::AuthResult::cached(
+                    uuid,
+                    name,
+                    cached_token,
+                    format!("Token 刷新成功但获取玩家信息失败: {}", e),
+                )),
             }
         }
-        _ => Ok(auth::AuthResult {
-            success: false,
-            uuid: None,
-            username: None,
-            access_token: None,
-            error: None,
-            user_code: None,
-            verification_uri: None,
-            message: Some("未登录".to_string()),
-        }),
+        Err(_) => Ok(auth::AuthResult::cached(
+            uuid,
+            name,
+            cached_token,
+            "Token 可能已过期，请重新登录",
+        )),
     }
 }
 
@@ -10913,11 +10912,7 @@ async fn logout(state: tauri::State<'_, AppState>) -> Result<(), String> {
     config.ms_access_token = None;
     config.ms_uuid = None;
     config.ms_username = None;
-
-    let json = serde_json::to_string_pretty(&*config).map_err(|e| e.to_string())?;
-    fs::write(&state.config_path, json).map_err(|e| e.to_string())?;
-
-    Ok(())
+    write_config(&state, &config)
 }
 
 // ========== Touch Bar 进度更新（macOS；其他平台为空操作） ==========
@@ -11026,11 +11021,7 @@ fn main() {
                     cfg.ms_refresh_token.clone()
                 };
                 if let Some(refresh) = refresh {
-                    let client = match reqwest::Client::builder()
-                        .user_agent("Crystal-Launcher/0.1")
-                        .timeout(std::time::Duration::from_secs(15))
-                        .build()
-                    {
+                    let client = match auth_http_client() {
                         Ok(c) => c,
                         Err(_) => return,
                     };
@@ -11073,6 +11064,7 @@ fn main() {
             get_forge_versions,
             get_neoforge_versions,
             get_config,
+            get_playtime,
             save_config,
             get_app_version,
             mark_changelog_seen,
@@ -11129,6 +11121,8 @@ fn main() {
             music::music_import_paths,
             music::music_import_folder,
             music::music_list,
+            music::music_create_playlist,
+            music::music_reorder,
             music::music_delete_playlist,
             music::music_remove_song,
             plugins::plugin_list,

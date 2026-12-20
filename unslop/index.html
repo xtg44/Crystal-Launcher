@@ -2,6 +2,17 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <!-- 临时纪念日灰度：日期过后自动恢复。 -->
+  <script>
+    (() => {
+      const mourningDates = new Set(['2026-12-13']);
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+      const get = (type) => parts.find((part) => part.type === type)?.value || '';
+      const today = `${get('year')}-${get('month')}-${get('day')}`;
+      if (mourningDates.has(today)) document.documentElement.classList.add('is-mourning');
+    })();
+  </script>
+
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <title>Crystal Launcher — Minecraft, without the setup.</title>
@@ -45,8 +56,8 @@
   <link rel="alternate" hreflang="fr" href="https://crystallauncher.cn/?lang=fr">
   <link rel="alternate" hreflang="x-default" href="https://crystallauncher.cn/">
 
-  <link rel="stylesheet" href="style.css?v=12">
-  <link rel="preload" as="image" href="/src/Home-cn.png?v=4" fetchpriority="high">
+  <link rel="stylesheet" href="style.css?v=13">
+  <link rel="preload" as="image" href="/src/Home-cn.png?v=5" fetchpriority="high">
 
   <script type="application/ld+json">
   {
@@ -66,7 +77,7 @@
         "url": "https://crystallauncher.cn/",
         "downloadUrl": "https://crystallauncher.cn/download/Crystal-Launcher-1.2.4-Windows.exe",
         "installUrl": "https://crystallauncher.cn/#download",
-        "screenshot": "https://crystallauncher.cn/src/Home-cn.png?v=4",
+        "screenshot": "https://crystallauncher.cn/src/Home-cn.png?v=5",
         "image": "https://crystallauncher.cn/og-cover.png",
         "isAccessibleForFree": true,
         "license": "https://opensource.org/licenses/MIT",
@@ -169,7 +180,7 @@
 
       <figure class="hero-visual">
         <div class="shot-frame">
-          <img id="heroShot" src="src/Home-cn.png?v=4" alt="Crystal Launcher 主界面：版本选择与一键启动" class="win-shot"
+          <img id="heroShot" src="src/Home-cn.png?v=5" alt="Crystal Launcher 主界面：版本选择与一键启动" class="win-shot"
                width="1800" height="1200" fetchpriority="high" decoding="async" data-i18n-alt="hero.imageAlt">
         </div>
         <figcaption class="shot-note">v1.2.4 · Crystal Launcher</figcaption>

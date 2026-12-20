@@ -284,6 +284,7 @@ async function startDownload(task: DownloadTask) {
   task.status = 'downloading'
   task.startTime = Date.now()
   task.lastUpdateTime = Date.now()
+  // 先给一个「正在准备」的阶段文案
   task.stage = t('downloadDetail.starting')
 
   // 启动看门狗：若 20 秒内进度仍为 0，判定为启动失败，避免无限“正在启动下载”
@@ -332,7 +333,8 @@ async function startDownload(task: DownloadTask) {
   } catch (err: any) {
     console.error('下载失败:', err)
     if (skippedByWatchdog) return
-    if (err.toString().includes('取消')) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.includes('取消')) {
       task.status = 'cancelled'
       task.stage = t('downloadDetail.cancelled')
       task.error = t('downloadDetail.cancelByUser')
@@ -344,7 +346,7 @@ async function startDownload(task: DownloadTask) {
     console.log(`[下载日志] ${task.displayName}: 失败 - ${task.error}`)
     activeDownloads.value.delete(task.id)
   } finally {
-    window.clearTimeout(watchdog)
+    if (watchdog) window.clearTimeout(watchdog)
     emit('progress-update', overallProgress.value)
     // 队列串行：启动下一个排队任务（watchdog 已跳过时不再重复启动）
     if (!skippedByWatchdog) {

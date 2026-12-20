@@ -245,6 +245,34 @@ pub async fn music_import_folder(
     Ok(result)
 }
 
+/// 歌单内自定义顺序的文件名。歌单仍是"一个目录"，排序写在目录里的隐藏文件，
+/// 不额外引数据库；文件名不是音频，扫描时会被 is_audio 过滤掉。
+const ORDER_FILE: &str = ".order.json";
+
+/// 读取歌单保存的顺序（没有 / 解析失败都当作"没排过"）
+fn read_order(pl_dir: &Path) -> Vec<String> {
+    let path = pl_dir.join(ORDER_FILE);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text).unwrap_or_default()
+}
+
+/// 按保存的顺序重排：顺序表里没有的（新导入的、已删除的）原样排到最后
+fn apply_order(songs: &mut Vec<MusicSong>, order: &[String]) {
+    if order.is_empty() {
+        return;
+    }
+    let mut ranked = Vec::with_capacity(songs.len());
+    for name in order {
+        if let Some(pos) = songs.iter().position(|s| &s.filename == name) {
+            ranked.push(songs.remove(pos));
+        }
+    }
+    ranked.append(songs);
+    *songs = ranked;
+}
+
 /// 列出全部歌单与歌曲（按目录名排序，忽略隐藏目录）
 #[tauri::command]
 pub async fn music_list(app: tauri::AppHandle) -> Result<Vec<MusicPlaylist>, String> {
@@ -284,20 +312,56 @@ pub async fn music_list(app: tauri::AppHandle) -> Result<Vec<MusicPlaylist>, Str
             }
         }
         songs.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
-        if !songs.is_empty() {
-            playlists.push(MusicPlaylist { name, songs });
-        }
+        apply_order(&mut songs, &read_order(&dir));
+        // 空歌单也要返回：新建的空歌单必须能在侧栏出现，否则用户刚建完就"消失"
+        playlists.push(MusicPlaylist { name, songs });
     }
     Ok(playlists)
 }
 
-/// 删除歌单（整个目录）
+/// 保存歌单内的歌曲顺序（前端拖动排序后调用，顺序按传入的文件名列表）
+#[tauri::command]
+pub async fn music_reorder(
+    app: tauri::AppHandle,
+    playlist: String,
+    filenames: Vec<String>,
+) -> Result<(), String> {
+    let root = music_root(&app)?;
+    let dir = playlist_dir(&root, &playlist)?;
+    if !dir.is_dir() {
+        return Err("歌单不存在".into());
+    }
+    let mut clean = Vec::with_capacity(filenames.len());
+    for f in &filenames {
+        clean.push(safe_filename(f)?);
+    }
+    let json = serde_json::to_string(&clean).map_err(|e| format!("保存排序失败: {e}"))?;
+    tokio::fs::write(dir.join(ORDER_FILE), json)
+        .await
+        .map_err(|e| format!("保存排序失败: {e}"))
+}
+
+/// 新建空歌单（歌单 = 库目录下的一个子目录；同名已存在时报错）
+#[tauri::command]
+pub async fn music_create_playlist(app: tauri::AppHandle, name: String) -> Result<String, String> {
+    let root = music_root(&app)?;
+    let dir = playlist_dir(&root, &name)?;
+    if dir.exists() {
+        return Err("同名歌单已存在".into());
+    }
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("创建歌单失败: {e}"))?;
+    Ok(name.trim().to_string())
+}
+
+/// 删除歌单（整个目录）。已不存在时视为成功（幂等），避免界面上"删了没反应"
 #[tauri::command]
 pub async fn music_delete_playlist(app: tauri::AppHandle, playlist: String) -> Result<(), String> {
     let root = music_root(&app)?;
     let dir = playlist_dir(&root, &playlist)?;
     if !dir.exists() {
-        return Err("歌单不存在".into());
+        return Ok(());
     }
     tokio::fs::remove_dir_all(&dir)
         .await
@@ -315,8 +379,9 @@ pub async fn music_remove_song(
     let dir = playlist_dir(&root, &playlist)?;
     let name = safe_filename(&filename)?;
     let path = dir.join(&name);
+    // 文件已不存在时也返回成功（幂等）：界面上重复点击不该报错
     if !path.exists() {
-        return Err("歌曲不存在".into());
+        return Ok(());
     }
     tokio::fs::remove_file(&path)
         .await

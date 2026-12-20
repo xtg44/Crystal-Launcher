@@ -61,11 +61,11 @@ const { visible, message } = useConfirmDialog()
   opacity: 0.85;
 }
 .confirm-btn.ghost {
-  background: var(--button-bg, #2d2d44);
-  color: var(--text-color, #fff);
+  background: var(--button-bg);
+  color: var(--text-color);
 }
 .confirm-btn.danger {
-  background: #e94560;
-  color: #fff;
+  background: var(--danger-color, #e94560);
+  color: var(--danger-text-color, #fff);
 }
 </style>

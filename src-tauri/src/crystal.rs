@@ -1,5 +1,5 @@
 // ============================================================================
-// Lumi —— Crystal 插件语言（作者定稿语法）
+// Crystal —— 启动器插件语言（作者定稿语法）
 // 类 Python 缩进式 + 单行括号表达式；事件驱动（listen 控件.事件 / listen 系统事件）；
 // 无函数定义、无变量类型、无复杂控制流；动作库白名单即安全边界。
 // ============================================================================
@@ -818,7 +818,7 @@ impl AsNumI64 for Tok {
     }
 }
 
-pub fn parse_lumi(src: &str) -> Result<Vec<Stmt>, String> {
+pub fn parse_crystal(src: &str) -> Result<Vec<Stmt>, String> {
     let lines = tokenize(src)?;
     Parser::new(lines).parse()
 }
@@ -911,7 +911,7 @@ impl PluginRuntime {
 }
 
 pub fn build_runtime(src: &str, plugin_dir: PathBuf) -> Result<PluginRuntime, String> {
-    let stmts = parse_lumi(src)?;
+    let stmts = parse_crystal(src)?;
     // 收集 meta
     let mut meta = Meta::default();
     for s in &stmts {
@@ -1728,7 +1728,7 @@ listen game_quit:
     copy game-saves to backup-folder
     popup('游戏被退出了，已自动备份')
 "#;
-        let stmts = parse_lumi(src).expect("parse ok");
+        let stmts = parse_crystal(src).expect("parse ok");
         assert!(stmts.len() >= 6);
         // 含 2 个 listen（控件 + 系统）
         let listens = stmts
@@ -1752,7 +1752,7 @@ if Tip_Text == '就绪'(Tip_Text = '条件单行')
 for 项 in 0..3:
     Tip_Text = 项
 "#;
-        let stmts = parse_lumi(src).expect("parse ok");
+        let stmts = parse_crystal(src).expect("parse ok");
         // 4 创建 + 1 布局 + 2 listen 单行 + 1 if 单行 + 1 for 块
         assert_eq!(stmts.len(), 8, "stmts: {:?}", stmts);
     }

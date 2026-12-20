@@ -89,6 +89,77 @@ pub struct AuthResult {
     pub message: Option<String>,
 }
 
+// 8 个字段里每次只会用到两三个，用构造器收敛，避免调用方反复手写全部字段
+// （漏一个字段就会把「已登录」写成 false，这类笔误很难在界面上看出来）。
+impl AuthResult {
+    fn new(success: bool) -> Self {
+        Self {
+            success,
+            uuid: None,
+            username: None,
+            access_token: None,
+            error: None,
+            user_code: None,
+            verification_uri: None,
+            message: None,
+        }
+    }
+
+    /// 没有任何账号信息，只带一句提示（未登录 / 等待授权）
+    pub fn prompt(message: impl Into<String>) -> Self {
+        Self {
+            message: Some(message.into()),
+            ..Self::new(false)
+        }
+    }
+
+    /// 设备码流程：把验证码和验证地址交给前端展示
+    pub fn device_prompt(
+        user_code: String,
+        verification_uri: String,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            user_code: Some(user_code),
+            verification_uri: Some(verification_uri),
+            message: Some(message.into()),
+            ..Self::new(false)
+        }
+    }
+
+    /// 登录成功（账号信息来自刚完成的认证流程）
+    pub fn logged_in(
+        uuid: String,
+        username: String,
+        access_token: Option<String>,
+        message: Option<String>,
+    ) -> Self {
+        Self {
+            uuid: Some(uuid),
+            username: Some(username),
+            access_token,
+            message,
+            ..Self::new(true)
+        }
+    }
+
+    /// 沿用配置里已有的账号信息（token 刷新失败等），界面维持已登录状态
+    pub fn cached(
+        uuid: String,
+        username: String,
+        access_token: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            uuid: Some(uuid),
+            username: Some(username),
+            access_token,
+            message: Some(message.into()),
+            ..Self::new(true)
+        }
+    }
+}
+
 // 设备代码状态（存储在 AppState 中）
 #[derive(Clone)]
 pub struct DeviceCodeState {

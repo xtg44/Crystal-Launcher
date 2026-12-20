@@ -6,6 +6,8 @@ import { toast } from '../utils/toast'
 
 const { t } = useI18n()
 
+type LoaderValue = 'none' | 'fabric' | 'forge' | 'neoforge'
+
 const props = defineProps<{
   version: string
 }>()
@@ -15,14 +17,14 @@ const emit = defineEmits<{
   (e: 'confirm', config: {
     version: string
     displayName: string
-    loader: 'none' | 'fabric' | 'forge' | 'neoforge'
+    loader: LoaderValue
     loaderVersion: string
     installFabricApi: boolean
   }): void
 }>()
 
 const displayName = ref(props.version)
-const selectedLoader = ref<'none' | 'fabric' | 'forge' | 'neoforge'>('none')
+const selectedLoader = ref<LoaderValue>('none')
 const selectedLoaderVersion = ref('')
 const showVersionList = ref(false)
 
@@ -32,12 +34,12 @@ const neoforgeVersions = ref<string[]>([])
 const loading = ref(false)
 const loaderError = ref('')
 
-const loaders = [
-  { value: 'none', label: t('downloadConfig.loaderNone') },
-  { value: 'fabric', label: 'Fabric' },
-  { value: 'forge', label: 'Forge' },
-  { value: 'neoforge', label: 'NeoForge' },
-]
+const loaders = computed(() => [
+  { value: 'none' as LoaderValue, label: t('downloadConfig.loaderNone') },
+  { value: 'fabric' as LoaderValue, label: 'Fabric' },
+  { value: 'forge' as LoaderValue, label: 'Forge' },
+  { value: 'neoforge' as LoaderValue, label: 'NeoForge' },
+])
 
 const currentLoaderVersions = computed(() => {
   switch (selectedLoader.value) {
@@ -84,7 +86,7 @@ async function loadLoaderVersions() {
   }
 }
 
-function handleLoaderChange(loader: 'none' | 'fabric' | 'forge' | 'neoforge') {
+function handleLoaderChange(loader: LoaderValue) {
   selectedLoader.value = loader
   if (loader !== 'none') {
     showVersionList.value = true
@@ -99,7 +101,7 @@ function handleLoaderChange(loader: 'none' | 'fabric' | 'forge' | 'neoforge') {
 
 function handleConfirm() {
   if (selectedLoader.value !== 'none' && !selectedLoaderVersion.value) {
-    const label = loaders.find(l => l.value === selectedLoader.value)?.label ?? t('downloadConfig.loaderNone')
+    const label = loaders.value.find(l => l.value === selectedLoader.value)?.label ?? t('downloadConfig.loaderNone')
     toast(t('downloadConfig.needLoaderVersion', { label }), 'error')
     return
   }
@@ -150,7 +152,7 @@ onMounted(() => {
             :key="loader.value"
             class="loader-item"
             :class="{ active: selectedLoader === loader.value }"
-            @click="handleLoaderChange(loader.value as any)"
+            @click="handleLoaderChange(loader.value)"
           >
             <span class="loader-name">{{ loader.label }}</span>
           </button>

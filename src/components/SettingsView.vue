@@ -26,6 +26,8 @@ const props = defineProps<{
   darkMode?: boolean
   /** 自定义标题栏颜色；null = 跟随主题 */
   headerColor?: string | null
+  /** 标题栏跟随主题时实际用的颜色（由 App 按当前主题算好），用于色块预览实时跟随 */
+  headerPreviewColor?: string
   /** 当前背景的媒体类型，用于决定要不要显示「仅视频可用」的选项 */
   bgMediaKind?: 'none' | 'image' | 'video'
   bgMuted?: boolean
@@ -708,7 +710,7 @@ function handleVersionClick(e: MouseEvent) {
           <div class="custom-color-title">{{ t('settings.titleBarColor') }}</div>
           <div class="color-custom-row">
             <ColorPicker
-              :model-value="selectedHeaderColor"
+              :model-value="headerFollowTheme ? (headerPreviewColor || selectedHeaderColor) : selectedHeaderColor"
               :disabled="headerFollowTheme"
               :aria-label="t('settings.titleBarColor')"
               @update:model-value="onHeaderColorPicked"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   player,
@@ -7,6 +7,7 @@ import {
   togglePlay,
   playNext,
   playPrev,
+  cycleMode,
   seek,
   setVolume,
   onTimeUpdate,
@@ -17,6 +18,13 @@ import {
 } from '../utils/player'
 
 const { t } = useI18n()
+
+/** 当前播放模式的名字（按钮 title 用） */
+const modeTitle = computed(() => {
+  if (player.mode === 'repeatOne') return t('music.modeRepeatOne')
+  if (player.mode === 'shuffle') return t('music.modeShuffle')
+  return t('music.modeOrder')
+})
 
 // 常驻 <audio>：切换页面不销毁，音乐持续播放
 const audioRef = ref<HTMLAudioElement | null>(null)
@@ -57,6 +65,12 @@ function onVolume(e: Event) {
         </button>
         <button class="player-ctrl" @click="playNext" :title="t('music.next')">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM4 6v12l9-6z"/></svg>
+        </button>
+        <!-- 播放模式：顺序 / 单曲循环 / 随机 -->
+        <button class="player-ctrl" @click="cycleMode" :title="modeTitle">
+          <svg v-if="player.mode === 'order'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+          <svg v-else-if="player.mode === 'repeatOne'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l3 3-3 3"/><path d="M4 12V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 12v3a4 4 0 0 1-4 4H4"/><path d="M11.5 10.5l1.5-1.2v5.2"/></svg>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h4l10 12h4"/><path d="M18 15l3 3-3 3"/><path d="M3 18h4l2.5-3"/><path d="M13 9.5L17 6h4"/><path d="M18 3l3 3-3 3"/></svg>
         </button>
       </div>
 
@@ -109,7 +123,9 @@ function onVolume(e: Event) {
   gap: 14px;
   padding: 8px 18px;
   border-top: 1px solid var(--border-color);
+  /* 播放条底与标题栏同色，文字/图标必须跟标题栏前景色，否则自定义标题栏颜色后会看不清 */
   background: var(--header-bg);
+  color: var(--header-text);
   opacity: 1;
   transition: opacity 0.2s ease;
 }
@@ -134,7 +150,7 @@ function onVolume(e: Event) {
 .player-song-name {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-color);
+  color: var(--header-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -143,7 +159,7 @@ function onVolume(e: Event) {
 .player-playlist {
   font-size: 11px;
   opacity: 0.6;
-  color: var(--text-color);
+  color: var(--header-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -159,7 +175,7 @@ function onVolume(e: Event) {
 .player-ctrl {
   border: none;
   background: transparent;
-  color: var(--text-color);
+  color: var(--header-text);
   font-size: 15px;
   cursor: pointer;
   padding: 4px 6px;
@@ -218,7 +234,7 @@ function onVolume(e: Event) {
 
 .player-time {
   font-size: 11px;
-  color: var(--text-color);
+  color: var(--header-text);
   opacity: 0.7;
   flex-shrink: 0;
 }

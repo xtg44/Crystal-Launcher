@@ -12,6 +12,9 @@ export interface QueueItem {
   playlist: string
 }
 
+/** 播放模式：顺序 / 单曲循环 / 随机 */
+export type PlayMode = 'order' | 'repeatOne' | 'shuffle'
+
 export interface PlayerState {
   /** 当前播放的歌曲（null = 没有播放） */
   current: QueueItem | null
@@ -21,6 +24,8 @@ export interface PlayerState {
   volume: number
   /** 播放队列（当前歌单全部歌曲），供上一首/下一首/连播使用 */
   queue: QueueItem[]
+  /** 播放模式：顺序 / 单曲循环 / 随机 */
+  mode: PlayMode
 }
 
 export const player = reactive<PlayerState>({
@@ -30,6 +35,7 @@ export const player = reactive<PlayerState>({
   duration: 0,
   volume: 0.8,
   queue: [],
+  mode: 'order',
 })
 
 /** 常驻的 <audio> 元素句柄（由 PlayerBar 绑定；切页不销毁） */
@@ -74,7 +80,17 @@ function move(step: number) {
     (q) => q.song.filename === player.current?.song.filename && q.playlist === player.current?.playlist,
   )
   if (idx < 0) return
-  const next = (idx + step + player.queue.length) % player.queue.length
+
+  let next: number
+  if (player.mode === 'shuffle' && player.queue.length > 1) {
+    // 随机：随便挑一首，但不连着放同一首
+    do {
+      next = Math.floor(Math.random() * player.queue.length)
+    } while (next === idx)
+  } else {
+    next = (idx + step + player.queue.length) % player.queue.length
+  }
+
   const target = player.queue[next]
   playSong(target.song, target.playlist, player.queue.map((q) => q.song))
 }
@@ -85,6 +101,16 @@ export function playNext() {
 
 export function playPrev() {
   move(-1)
+}
+
+/** 切换播放模式：顺序 → 单曲循环 → 随机 → 顺序 */
+export function cycleMode(): PlayMode {
+  player.mode = player.mode === 'order'
+    ? 'repeatOne'
+    : player.mode === 'repeatOne'
+      ? 'shuffle'
+      : 'order'
+  return player.mode
 }
 
 export function seek(time: number) {
@@ -107,6 +133,15 @@ export function onLoadedMetadata() {
 }
 
 export function onEnded() {
+  // 单曲循环：原地重播，队列不动
+  if (player.mode === 'repeatOne' && audioEl && player.current) {
+    audioEl.currentTime = 0
+    audioEl.play().catch(() => {
+      player.playing = false
+    })
+    player.currentTime = 0
+    return
+  }
   player.playing = false
   playNext()
 }

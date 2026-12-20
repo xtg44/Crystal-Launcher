@@ -18,6 +18,7 @@ import {
   openScreenshotsFolder,
   openVersionFolder,
   openVersionLogs,
+  getPlaytime,
   type ModFileInfo,
   type ModpackExportProgress,
   type ScreenshotFileInfo,
@@ -41,6 +42,18 @@ const emit = defineEmits<{
 
 /** 原版版本不支持模组：不显示"模组"选项卡（避免小白困惑） */
 const isVanilla = computed(() => props.loader?.toLowerCase() === 'vanilla')
+
+/** 加载器展示名（后端返回小写标识） */
+const loaderLabel = computed(() => {
+  const names: Record<string, string> = {
+    vanilla: 'Vanilla',
+    fabric: 'Fabric',
+    forge: 'Forge',
+    neoforge: 'NeoForge',
+    quilt: 'Quilt',
+  }
+  return names[props.loader?.toLowerCase()] ?? props.loader
+})
 
 // ===== 选项卡 =====
 type ManageTab = 'overview' | 'mods' | 'screenshots' | 'other'
@@ -169,6 +182,20 @@ async function handleOpenModsFolder() {
 
 // ===== 截图 =====
 const screenshots = ref<ScreenshotFileInfo[]>([])
+
+// ===== 游玩时长（每个版本独立累计） =====
+const playtimeSeconds = ref(0)
+
+/** 秒 → 「X 小时 Y 分」/「Y 分钟」，没有记录时给个占位 */
+const playtimeText = computed(() => {
+  const sec = playtimeSeconds.value
+  if (!sec) return t('versionManage.playtimeNone')
+  const hours = Math.floor(sec / 3600)
+  const minutes = Math.max(1, Math.round((sec % 3600) / 60))
+  return hours > 0
+    ? t('versionManage.playtimeHM', { hours: String(hours), minutes: String(minutes) })
+    : t('versionManage.playtimeM', { minutes: String(minutes) })
+})
 const screenshotsLoaded = ref(false)
 const screenshotsLoading = ref(false)
 const screenshotsError = ref('')
@@ -417,12 +444,24 @@ watch(activeTab, async (tab) => {
   if (tab === 'screenshots') await loadScreenshots()
 })
 
+// 切换版本时（组件被复用）重新取一次时长，避免显示上一个版本的数字
+watch(() => props.version, (name) => {
+  playtimeSeconds.value = 0
+  getPlaytime(name)
+    .then((sec) => { playtimeSeconds.value = sec })
+    .catch(() => {})
+})
+
 onMounted(() => {
   newName.value = props.version
   exportName.value = props.version
   if (!isVanilla.value) loadMods()
   // 概览页需要截图数量；截图页首次打开时也要触发懒加载
   loadScreenshots()
+  // 游玩时长：本版本独立统计
+  getPlaytime(props.version)
+    .then((sec) => { playtimeSeconds.value = sec })
+    .catch(() => {})
   window.addEventListener('keydown', handleKeydown)
   listenModpackExportProgress((data) => {
     exportProgress.value = data
@@ -478,7 +517,7 @@ onUnmounted(() => {
           <div class="version-summary">
             <div class="summary-main">
               <span class="summary-name">{{ version }}</span>
-              <span class="summary-loader">{{ loader }}</span>
+              <span class="summary-loader">{{ loaderLabel }}</span>
             </div>
             <button class="mini-btn" @click="handleOpenVersionFolder">
               {{ $t('versionManage.openVersionFolder') }}
@@ -493,6 +532,10 @@ onUnmounted(() => {
             <div class="stat-card">
               <span class="stat-value">{{ screenshots.length }}</span>
               <span class="stat-label">{{ $t('versionManage.statsScreenshots') }}</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-value stat-time">{{ playtimeText }}</span>
+              <span class="stat-label">{{ $t('versionManage.playtime') }}</span>
             </div>
           </div>
 
@@ -902,6 +945,11 @@ onUnmounted(() => {
   line-height: 1.1;
   font-weight: 600;
   color: var(--text-color);
+}
+/* 时长是「12 小时 34 分」这类文字，按 22px 会撑破卡片，单独缩小一号 */
+.stat-value.stat-time {
+  font-size: 15px;
+  line-height: 1.5;
 }
 .stat-label {
   font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;

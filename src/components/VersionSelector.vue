@@ -28,7 +28,7 @@ const loaderIcons: Record<string, string> = {
   fabric: 'fabric.png',
   forge: 'forge.png',
   neoforge: 'neoforge.png',
-  quilt: 'quilt.png'
+  quilt: 'quilt.png',
 }
 
 const loaderLabels: Record<string, string> = {
@@ -36,7 +36,7 @@ const loaderLabels: Record<string, string> = {
   fabric: 'Fabric',
   forge: 'Forge',
   neoforge: 'NeoForge',
-  quilt: 'Quilt'
+  quilt: 'Quilt',
 }
 
 const versions = ref<VersionItem[]>([])

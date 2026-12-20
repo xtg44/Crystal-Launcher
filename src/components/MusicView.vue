@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import {
   musicImportPaths,
   musicImportFolder,
   musicList,
+  musicCreatePlaylist,
+  musicReorder,
   musicDeletePlaylist,
   musicRemoveSong,
 } from '../utils/tauri'
 import type { MusicPlaylist, MusicSong } from '../utils/tauri'
 import { useI18n } from 'vue-i18n'
 import { confirmDialog } from '../utils/dialog'
+import { toast } from '../utils/toast'
 
 const { t } = useI18n()
 
@@ -34,6 +37,54 @@ async function loadPlaylists() {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
     loading.value = false
+  }
+}
+
+// ===== 新建歌单 =====
+const showCreate = ref(false)
+const newName = ref('')
+const createError = ref('')
+const creating = ref(false)
+const createInput = ref<HTMLInputElement | null>(null)
+
+function openCreate() {
+  newName.value = ''
+  createError.value = ''
+  showCreate.value = true
+  nextTick(() => createInput.value?.focus())
+}
+
+function closeCreate() {
+  if (creating.value) return
+  showCreate.value = false
+}
+
+async function submitCreate() {
+  if (creating.value) return
+  const name = newName.value.trim()
+  if (!name) {
+    createError.value = t('music.nameEmpty')
+    return
+  }
+  if (name.includes('/') || name.includes('\\')) {
+    createError.value = t('music.nameInvalid')
+    return
+  }
+  if (playlists.value.some((p) => p.name === name)) {
+    createError.value = t('music.nameExists')
+    return
+  }
+  creating.value = true
+  createError.value = ''
+  try {
+    await musicCreatePlaylist(name)
+    showCreate.value = false
+    await loadPlaylists()
+    currentPlaylistName.value = name
+  } catch (err) {
+    createError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    creating.value = false
   }
 }
 
@@ -93,25 +144,110 @@ async function runImport(doImport: () => Promise<{ imported: number; skipped: nu
   setTimeout(() => { importMsg.value = '' }, 5000)
 }
 
+// ===== 拖动排序（自己实现指针拖动：系统 DnD 的预览图和落点提示在各平台不一致） =====
+const dragIndex = ref<number | null>(null)
+const isDragging = ref(false)
+const songListRef = ref<HTMLElement | null>(null)
+let dragStartY = 0
+/** 拖动结束后短暂屏蔽播放点击，避免"松手顺带触发双击播放" */
+let lastDragEndAt = 0
+
+function onSongPointerDown(index: number, event: PointerEvent) {
+  if (event.button !== 0) return
+  // 按在行内的按钮上（播放/删除）不算拖动
+  if ((event.target as HTMLElement).closest('button')) return
+  dragIndex.value = index
+  dragStartY = event.clientY
+  isDragging.value = false
+  window.addEventListener('pointermove', onSongPointerMove)
+  window.addEventListener('pointerup', onSongPointerUp)
+  window.addEventListener('pointercancel', onSongPointerUp)
+}
+
+/** 指针当前落在第几行上（行高一致，用矩形判断即可） */
+function rowIndexAt(clientY: number): number | null {
+  const rows = songListRef.value
+    ? (Array.from(songListRef.value.children) as HTMLElement[])
+    : []
+  if (rows.length === 0) return null
+  // 拖到列表上方 = 第一行，拖到下方 = 最后一行，避免"拖出边界就没反应"
+  if (clientY < rows[0].getBoundingClientRect().top) return 0
+  for (let i = 0; i < rows.length; i++) {
+    const rect = rows[i].getBoundingClientRect()
+    if (clientY >= rect.top && clientY <= rect.bottom) return i
+  }
+  return rows.length - 1
+}
+
+function onSongPointerMove(event: PointerEvent) {
+  const from = dragIndex.value
+  if (from === null) return
+  // 抖动阈值：小于 4px 视为点击，不进入拖动
+  if (!isDragging.value && Math.abs(event.clientY - dragStartY) < 4) return
+  isDragging.value = true
+
+  const over = rowIndexAt(event.clientY)
+  const pl = currentPlaylist.value
+  if (over === null || !pl || over === from) return
+
+  // 实时换位：被拖的行跟着指针一行一行挪
+  const songs = pl.songs.slice()
+  const [moved] = songs.splice(from, 1)
+  songs.splice(over, 0, moved)
+  pl.songs = songs
+  dragIndex.value = over
+}
+
+function onSongPointerUp() {
+  window.removeEventListener('pointermove', onSongPointerMove)
+  window.removeEventListener('pointerup', onSongPointerUp)
+  window.removeEventListener('pointercancel', onSongPointerUp)
+  const pl = currentPlaylist.value
+  const moved = isDragging.value
+  dragIndex.value = null
+  isDragging.value = false
+  if (!moved || !pl) return
+  lastDragEndAt = Date.now()
+  void saveOrder(pl, pl.songs)
+}
+
+async function saveOrder(pl: MusicPlaylist, songs: MusicSong[]) {
+  try {
+    await musicReorder(pl.name, songs.map((s) => s.filename))
+  } catch (err) {
+    toast(t('music.reorderFailed', { msg: err instanceof Error ? err.message : String(err) }), 'error')
+    await loadPlaylists()
+  }
+}
+
 // ===== 删除 =====
 const deleting = ref(false)
-
 async function onDeletePlaylist(name: string) {
+  if (deleting.value) return
   if (!(await confirmDialog(t('music.confirmDeletePlaylist', { name })))) return
   deleting.value = true
   try {
     await musicDeletePlaylist(name)
+    // 正在播的歌单被删掉时，停掉播放（文件已经不存在了）
+    if (player.current?.playlist === name) {
+      player.current = null
+      player.playing = false
+      player.currentTime = 0
+      player.duration = 0
+      player.queue = []
+    }
     if (currentPlaylistName.value === name) currentPlaylistName.value = ''
     await loadPlaylists()
+    toast(t('music.deletedPlaylist', { name }), 'success')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    toast(t('music.deleteFailed', { msg: err instanceof Error ? err.message : String(err) }), 'error')
   } finally {
     deleting.value = false
   }
 }
 
 async function onRemoveSong(song: MusicSong) {
-  if (!currentPlaylist.value) return
+  if (!currentPlaylist.value || deleting.value) return
   if (!(await confirmDialog(t('music.confirmRemoveSong', { name: song.filename })))) return
   deleting.value = true
   try {
@@ -129,8 +265,9 @@ async function onRemoveSong(song: MusicSong) {
       player.queue = []
     }
     await loadPlaylists()
+    toast(t('music.removedSong', { name: song.filename }), 'success')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    toast(t('music.deleteFailed', { msg: err instanceof Error ? err.message : String(err) }), 'error')
   } finally {
     deleting.value = false
   }
@@ -153,8 +290,16 @@ function isVideo(filename: string): boolean {
 
 /** 从当前歌单发起播放（整个歌单作为队列，供全局播放条连播） */
 function playSong(song: MusicSong) {
+  // 刚拖动完的松手别顺带触发播放
+  if (Date.now() - lastDragEndAt < 300) return
   if (!currentPlaylist.value) return
   playerPlay(song, currentPlaylist.value.name, currentPlaylist.value.songs)
+}
+
+/** 按歌单播放：从第一首开始，整个歌单进队列连播（双击侧栏歌单触发） */
+function playPlaylistOf(pl: MusicPlaylist) {
+  if (pl.songs.length === 0) return
+  playerPlay(pl.songs[0], pl.name, pl.songs)
 }
 
 onMounted(async () => {
@@ -181,7 +326,12 @@ defineExpose({ loadPlaylists })
     <div class="music-body">
       <!-- 歌单侧栏 -->
       <aside class="music-playlists">
-        <div class="music-playlists-head">{{ t('music.playlists') }}</div>
+        <div class="music-playlists-head">
+          <span>{{ t('music.playlists') }}</span>
+          <button class="music-new-playlist" :title="t('music.newPlaylist')" @click="openCreate">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
         <div v-if="loading" class="music-empty">{{ t('music.loading') }}</div>
         <div v-else-if="playlists.length === 0" class="music-empty">
           {{ t('music.noPlaylists') }}
@@ -192,7 +342,9 @@ defineExpose({ loadPlaylists })
             :key="p.name"
             class="music-playlist-item"
             :class="{ active: p.name === currentPlaylistName }"
+            :title="t('music.playPlaylist')"
             @click="currentPlaylistName = p.name"
+            @dblclick="playPlaylistOf(p)"
           >
             <span class="music-playlist-name">{{ p.name }}</span>
             <span class="music-playlist-count">{{ p.songs.length }}</span>
@@ -201,7 +353,7 @@ defineExpose({ loadPlaylists })
               :title="t('music.deletePlaylist')"
               :disabled="deleting"
               @click.stop="onDeletePlaylist(p.name)"
-            >X</button>
+            ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button>
           </li>
         </ul>
         <p v-if="importMsg" class="music-import-msg">{{ importMsg }}</p>
@@ -220,12 +372,17 @@ defineExpose({ loadPlaylists })
           <div v-if="currentPlaylist.songs.length === 0" class="music-empty music-empty-center">
             {{ t('music.noSongs') }}
           </div>
-          <ul v-else class="music-song-list">
+          <ul v-else class="music-song-list" ref="songListRef">
             <li
-              v-for="song in currentPlaylist.songs"
+              v-for="(song, index) in currentPlaylist.songs"
               :key="song.filename"
               class="music-song-item"
-              :class="{ active: player.current?.song.filename === song.filename }"
+              :class="{
+                active: player.current?.song.filename === song.filename,
+                dragging: isDragging && dragIndex === index,
+              }"
+              :title="t('music.dragToSort')"
+              @pointerdown="onSongPointerDown(index, $event)"
               @dblclick="playSong(song)"
             >
               <span class="music-song-name">{{ song.filename }}</span>
@@ -241,7 +398,7 @@ defineExpose({ loadPlaylists })
                 :title="t('music.removeSong')"
                 :disabled="deleting"
                 @click.stop="onRemoveSong(song)"
-              ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+              ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button>
             </li>
           </ul>
         </template>
@@ -249,6 +406,32 @@ defineExpose({ loadPlaylists })
     </div>
 
     <p v-if="error" class="music-error">{{ error }}</p>
+
+    <!-- 新建歌单：应用内弹层（不用系统 prompt） -->
+    <div v-if="showCreate" class="music-modal-overlay" @click.self="closeCreate">
+      <div class="music-modal" role="dialog" aria-modal="true">
+        <div class="music-modal-title">{{ t('music.newPlaylist') }}</div>
+        <input
+          ref="createInput"
+          v-model="newName"
+          class="music-modal-input"
+          type="text"
+          maxlength="40"
+          :placeholder="t('music.playlistNamePlaceholder')"
+          @keydown.enter.prevent="submitCreate"
+          @keydown.esc="closeCreate"
+        />
+        <p v-if="createError" class="music-modal-error">{{ createError }}</p>
+        <div class="music-modal-actions">
+          <button class="music-btn" :disabled="creating" @click="closeCreate">
+            {{ t('common.cancel') }}
+          </button>
+          <button class="music-btn primary" :disabled="creating" @click="submitCreate">
+            {{ creating ? t('music.creating') : t('common.confirm') }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -304,6 +487,15 @@ defineExpose({ loadPlaylists })
   cursor: not-allowed;
 }
 
+.music-btn.primary {
+  background: var(--accent-color);
+  color: var(--accent-text-color, #fff);
+}
+
+.music-btn.primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
 /* ===== 主体布局 ===== */
 .music-body {
   flex: 1;
@@ -322,6 +514,9 @@ defineExpose({ loadPlaylists })
 }
 
 .music-playlists-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 12px;
   color: var(--text-secondary, var(--text-color));
   opacity: 0.7;
@@ -329,6 +524,33 @@ defineExpose({ loadPlaylists })
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
+}
+
+.music-new-playlist {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.music-new-playlist:hover {
+  opacity: 1;
+  background: var(--button-bg);
+}
+
+.music-new-playlist svg {
+  width: 13px;
+  height: 13px;
+  display: block;
 }
 
 .music-playlist-list {
@@ -440,6 +662,14 @@ defineExpose({ loadPlaylists })
   color: #fff;
 }
 
+/* 拖动中的行：抬高一层，跟手移动时能看出是哪一行在被拖 */
+.music-song-item.dragging {
+  background: var(--accent-soft, rgba(58, 111, 130, 0.16));
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  cursor: grabbing;
+  transition: none;
+}
+
 .music-song-name {
   flex: 1;
   overflow: hidden;
@@ -469,10 +699,10 @@ defineExpose({ loadPlaylists })
   border: none;
   background: transparent;
   color: inherit;
-  opacity: 0.55;
+  opacity: 0.7;
   font-size: 12px;
   cursor: pointer;
-  padding: 2px 4px;
+  padding: 3px 5px;
   border-radius: 4px;
 }
 
@@ -489,8 +719,8 @@ defineExpose({ loadPlaylists })
 
 .music-play-icon svg,
 .music-del-icon svg {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   display: block;
 }
 
@@ -513,6 +743,63 @@ defineExpose({ loadPlaylists })
 .music-error {
   margin: 0 20px 6px 20px;
   font-size: 12px;
-  color: #e5484d;
+  color: var(--danger-color, #e5484d);
+}
+
+/* ===== 新建歌单弹层（铺满整窗：侧栏与标题栏一起压暗，和其它弹窗一致） ===== */
+.music-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.music-modal {
+  width: 320px;
+  max-width: 80%;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: var(--popup-bg, #ffffff);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--popup-shadow, 0 12px 40px rgba(0, 0, 0, 0.18));
+}
+
+.music-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-color);
+  margin-bottom: 14px;
+}
+
+.music-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--input-bg, var(--button-bg));
+  color: var(--text-color);
+  font-size: 13px;
+  outline: none;
+}
+
+.music-modal-input:focus {
+  border-color: var(--accent-color);
+}
+
+.music-modal-error {
+  margin: 10px 0 0 0;
+  font-size: 12px;
+  color: var(--danger-color, #e5484d);
+}
+
+.music-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
 }
 </style>

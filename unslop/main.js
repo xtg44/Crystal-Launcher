@@ -100,13 +100,13 @@ document.addEventListener('DOMContentLoaded', () => {
       shot.onerror = function () {
         this.onerror = null;
         shotUrl = null;
-        setShot('src/Home-cn.png');
+        setShot('src/Home-cn.png?v=5');
       };
       shot.src = url;
     };
     const updateShot = () => {
       const lang = window.LumiaI18n ? window.LumiaI18n.getLang() : 'zh-CN';
-      setShot((lang === 'zh-CN' || lang === 'zh-TW') ? 'src/Home-cn.png' : 'src/Home-en.png');
+      setShot((lang === 'zh-CN' || lang === 'zh-TW') ? 'src/Home-cn.png?v=5' : 'src/Home-en.png?v=5');
     };
     updateShot();
     document.addEventListener('lumia:langchange', updateShot);

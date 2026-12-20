@@ -671,7 +671,7 @@ export async function listAiModels(baseUrl: string, apiKey: string, provider: st
   return await invoke('list_ai_models', { baseUrl, apiKey, provider })
 }
 
-// ============ 插件（Lumi） ============
+// ============ 插件（Crystal） ============
 export interface PluginInfo {
   id: string
   name: string
@@ -792,6 +792,16 @@ export async function musicList(): Promise<MusicPlaylist[]> {
   return await invoke('music_list')
 }
 
+/** 新建空歌单（同名已存在时后端报错） */
+export async function musicCreatePlaylist(name: string): Promise<string> {
+  return await invoke('music_create_playlist', { name })
+}
+
+/** 保存歌单内歌曲顺序（拖动排序后调用） */
+export async function musicReorder(playlist: string, filenames: string[]): Promise<void> {
+  await invoke('music_reorder', { playlist, filenames })
+}
+
 /** 删除整个歌单 */
 export async function musicDeletePlaylist(playlist: string): Promise<void> {
   await invoke('music_delete_playlist', { playlist })
@@ -807,6 +817,11 @@ export function musicStreamUrl(relPath: string): string {
   // relPath 形如 "歌单/文件名.mp3"，每段 URL 编码
   const encoded = relPath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
   return `stream://localhost/${encoded}`
+}
+
+/** 某个版本的累计游玩时长（秒） */
+export async function getPlaytime(version: string): Promise<number> {
+  return await invoke('get_playtime', { version })
 }
 
 /** 获取应用版本号（Cargo.toml 中的版本） */

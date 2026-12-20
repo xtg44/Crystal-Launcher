@@ -19,6 +19,11 @@
 
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* 临时纪念日：整站灰度，日期由页面里的 mourningDates 控制 */
+html.is-mourning body > * {
+  filter: grayscale(1);
+}
+
 html { scroll-behavior: smooth; }
 
 body {

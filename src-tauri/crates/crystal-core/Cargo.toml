@@ -3,7 +3,7 @@ name = "crystal-core"
 version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "Crystal Launcher platform-agnostic core: version manifest, downloads, auth, Lumi interpreter"
+description = "Crystal Launcher platform-agnostic core: version manifest, downloads, auth, Crystal plugin interpreter"
 repository = "https://github.com/xtg44/Crystal-Launcher"
 
 [features]

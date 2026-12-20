@@ -1,7 +1,7 @@
 //! crystal-core —— 平台无关的 Crystal 核心库。
 //!
 //! 桌面端（Tauri）与安卓端共用同一份源码。这里只放**不依赖 tauri、不假设桌面路径**的纯逻辑：
-//! 版本清单解析、BMCLAPI 下载、Mod/整合包处理、Lumi 解释器、auth 设备码登录。
+//! 版本清单解析、BMCLAPI 下载、Mod/整合包处理、Crystal 插件解释器、auth 设备码登录。
 //!
 //! 约束：
 //! - 不使用 `std::process`

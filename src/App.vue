@@ -701,15 +701,40 @@ const isDarkTheme = computed(() => {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5
 })
 
+/** 主体色过于接近纯白（如用户手选 #FFFFFF）：此时白色卡片/输入框会和背景融成一片，
+ *  界面看起来像白屏，需要换成极淡的水晶蓝色底来维持层次 */
+const isPaleBody = computed(() => {
+  if (isImageTheme.value) return false
+  const { r, g, b } = hexToRgb(themeColor.value)
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 >= 0.94
+})
+
 const textColor = computed(() => isDarkTheme.value ? '#ffffff' : '#1D2B36')
 const borderColor = computed(() => isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(30, 62, 76, 0.18)')
+/** 标题栏「跟随主体」时的明暗系数：深色模式提亮、浅色模式压暗 */
+const headerShadeFactor = computed(() => (isDarkTheme.value ? 1.18 : 0.95))
 const headerBg = computed(() => {
   if (headerColor.value) return headerColor.value
   if (isImageTheme.value) {
     return isDarkTheme.value ? 'rgba(10, 18, 26, 0.86)' : 'rgba(255, 255, 255, 0.78)'
   }
   // 跟随主体：由主体色推导标题栏，而不是写死一个相近的蓝色
-  return shadeHex(themeColor.value, isDarkTheme.value ? 1.18 : 0.95)
+  return shadeHex(themeColor.value, headerShadeFactor.value)
+})
+/**
+ * 标题栏「跟随主体」时的实际颜色（十六进制）。
+ * 设置页的色块预览必须用它，否则预览会一直停在用户以前选过的颜色上，
+ * 看起来就像"勾了跟随主体但颜色不跟着主体变"。
+ */
+const headerPreviewHex = computed(() => {
+  if (headerColor.value) return headerColor.value
+  if (isImageTheme.value) return isDarkTheme.value ? '#0A121A' : '#FFFFFF'
+  const { r, g, b } = hexToRgb(themeColor.value)
+  const f = headerShadeFactor.value
+  const hex = [r, g, b]
+    .map(v => Math.max(0, Math.min(255, Math.round(v * f))).toString(16).padStart(2, '0'))
+    .join('')
+  return `#${hex}`.toUpperCase()
 })
 const headerTextColor = computed(() => {
   if (!headerColor.value) return textColor.value
@@ -717,7 +742,10 @@ const headerTextColor = computed(() => {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#1e2a35' : '#ffffff'
 })
 const cardBg = computed(() => {
-  return isDarkTheme.value ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.58)'
+  if (isDarkTheme.value) return 'rgba(255, 255, 255, 0.08)'
+  // 纯白主体下白色卡片不可见，改用淡色底（仍保持扁平、无渐变）
+  if (isPaleBody.value) return 'rgba(58, 111, 130, 0.06)'
+  return 'rgba(255, 255, 255, 0.58)'
 })
 const indicatorBg = computed(() => {
   return isDarkTheme.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(58, 111, 130, 0.12)'
@@ -770,7 +798,9 @@ const themeStyle = computed(() => {
     '--indicator-bg': indicatorBg.value,
     '--sidebar-border': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(30, 62, 76, 0.20)',
     '--progress-fill': accentColor.value,
-    '--input-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#F7FAFB',
+    '--input-bg': isDarkTheme.value
+      ? 'rgba(255, 255, 255, 0.1)'
+      : (isPaleBody.value ? 'rgba(58, 111, 130, 0.10)' : '#F7FAFB'),
     '--button-bg': isDarkTheme.value ? 'rgba(255, 255, 255, 0.1)' : '#C9D6DD',
     '--button-active': isDarkTheme.value ? 'rgba(255, 255, 255, 0.2)' : 'rgba(58, 111, 130, 0.18)',
     '--label-color': isDarkTheme.value ? 'rgba(255, 255, 255, 0.6)' : '#526873',
@@ -779,6 +809,9 @@ const themeStyle = computed(() => {
     '--popup-shadow': isDarkTheme.value ? '0 16px 50px rgba(0, 0, 0, 0.5)' : '0 12px 40px rgba(0, 0, 0, 0.18)',
     '--accent-color': accentColor.value,
     '--accent-text-color': accentTextColor.value,
+    // 危险/删除色：深浅主题各一套，避免各组件里硬编码红色导致换主题后不协调
+    '--danger-color': isDarkTheme.value ? '#FF7B72' : '#E5484D',
+    '--danger-text-color': '#ffffff',
     // 背景媒体交给 .bg-layer 承载（视频没法用 background-image），
     // 容器本身只留一层不透明的兜底色，避免媒体加载前露出透明窗口
     background: bgMediaKind.value === 'none'
@@ -891,7 +924,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
           @back="navigateBackFromConfig"
           @confirm="addToDownloadCenter"
         />
-        <SettingsView v-else-if="currentView === 'settings'" :dark-mode="darkMode" :bg-media-kind="bgMediaKind" :bg-muted="bgMuted" :bg-pause-on-blur="bgPauseOnBlur" :header-color="headerColor" @theme-change="handleThemeChange" @header-color-change="handleHeaderColorChange" @dark-mode-change="handleDarkModeChange" @sidebar-change="handleSidebarChange" @blur-change="handleBlurChange" @bg-muted-change="handleBgMutedChange" @bg-pause-on-blur-change="handleBgPauseOnBlurChange" />
+        <SettingsView v-else-if="currentView === 'settings'" :dark-mode="darkMode" :bg-media-kind="bgMediaKind" :bg-muted="bgMuted" :bg-pause-on-blur="bgPauseOnBlur" :header-color="headerColor" :header-preview-color="headerPreviewHex" @theme-change="handleThemeChange" @header-color-change="handleHeaderColorChange" @dark-mode-change="handleDarkModeChange" @sidebar-change="handleSidebarChange" @blur-change="handleBlurChange" @bg-muted-change="handleBgMutedChange" @bg-pause-on-blur-change="handleBgPauseOnBlurChange" />
         <TerracottaView v-else-if="currentView === 'terracotta'" />
         <MusicView v-else-if="currentView === 'music'" />
         <AiAssistantView v-else-if="currentView === 'ai'" />

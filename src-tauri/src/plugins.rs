@@ -3,7 +3,7 @@
 // 插件 = zip 改后缀丢进 <app_data>/plugins/；内含 main.crystal（打包主文件）+ 资源。
 // ============================================================================
 
-use crate::lumi;
+use crate::crystal;
 use serde_json::json;
 use tauri::Manager;
 
@@ -32,7 +32,7 @@ fn plugin_pkg_id(path: &Path) -> Option<(String, bool)> {
 pub struct PluginEntry {
     pub id: String,                   // 文件名（去 .cplugin / .lplugin 后缀）
     pub dir: PathBuf,                 // 解压后的插件目录
-    pub runtime: Arc<Mutex<lumi::PluginRuntime>>,
+    pub runtime: Arc<Mutex<crystal::PluginRuntime>>,
     pub enabled: bool,
     pub builtin: bool,
     pub manifest: serde_json::Value,  // 元信息（name/version/desc/icon/min）
@@ -173,7 +173,7 @@ fn register_entry(reg: &Arc<Mutex<PluginRegistry>>, entry: PluginEntry) {
     {
         let rt = entry.runtime.clone();
         tauri::async_runtime::spawn(async move {
-            lumi::run_while_tasks(rt).await;
+            crystal::run_while_tasks(rt).await;
         });
     }
     // 顶层 if：每 50ms 评估一次
@@ -181,7 +181,7 @@ fn register_entry(reg: &Arc<Mutex<PluginRegistry>>, entry: PluginEntry) {
         let rt = entry.runtime.clone();
         tauri::async_runtime::spawn(async move {
             loop {
-                lumi::step_loops(&rt).await;
+                crystal::step_loops(&rt).await;
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         });
@@ -200,8 +200,8 @@ fn load_plugin_dir(
     let main_path = dir.join("main.crystal");
     let src = std::fs::read_to_string(&main_path)
         .map_err(|e| format!("读取 main.crystal 失败: {}", e))?;
-    let runtime = lumi::build_runtime(&src, dir.to_path_buf())
-        .map_err(|e| format!("Lumi 解析失败: {}", e))?;
+    let runtime = crystal::build_runtime(&src, dir.to_path_buf())
+        .map_err(|e| format!("Crystal 解析失败: {}", e))?;
     let manifest = manifest_json(&runtime);
     let entry = PluginEntry {
         id,
@@ -232,8 +232,8 @@ fn load_plugin_file(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let runtime = lumi::build_runtime(&src, dir.clone())
-        .map_err(|e| format!("Lumi 解析失败: {}", e))?;
+    let runtime = crystal::build_runtime(&src, dir.clone())
+        .map_err(|e| format!("Crystal 解析失败: {}", e))?;
     let manifest = manifest_json(&runtime);
     let entry = PluginEntry {
         id,
@@ -247,7 +247,7 @@ fn load_plugin_file(
     Ok(())
 }
 
-fn manifest_json(rt: &lumi::PluginRuntime) -> serde_json::Value {
+fn manifest_json(rt: &crystal::PluginRuntime) -> serde_json::Value {
     json!({
         "name": rt.meta.name,
         "version": rt.meta.version,
@@ -299,7 +299,7 @@ fn plugin_tree_of(reg: &Arc<Mutex<PluginRegistry>>, id: &str) -> Option<serde_js
     let guard = reg.lock().unwrap();
     let e = guard.plugins.get(id)?;
     let rt = e.runtime.lock().unwrap();
-    Some(lumi::controls_to_json(&rt))
+    Some(crystal::controls_to_json(&rt))
 }
 
 // ---------- Tauri 命令 ----------
@@ -340,7 +340,7 @@ pub async fn plugin_page_injects(
             continue;
         }
         let rt = e.runtime.lock().unwrap();
-        let page_data = lumi::page_inject_controls_to_json(&rt, &page);
+        let page_data = crystal::page_inject_controls_to_json(&rt, &page);
         let controls = page_data.get("controls").cloned().unwrap_or(serde_json::Value::Array(vec![]));
         if let serde_json::Value::Array(ref arr) = controls {
             if !arr.is_empty() {
@@ -384,9 +384,9 @@ pub async fn plugin_ui_event(
         .cloned()
         .ok_or_else(|| format!("插件 {} 不存在", id))?;
     let rt = entry.runtime;
-    let (notify, tree) = lumi::dispatch_event(
+    let (notify, tree) = crystal::dispatch_event(
         &rt,
-        &lumi::ListenerTarget::Control(control),
+        &crystal::ListenerTarget::Control(control),
         &event,
         value,
     )
@@ -406,14 +406,14 @@ pub async fn plugin_emit_event(
         let guard = reg.lock().unwrap();
         guard.plugins.values().cloned().collect()
     };
-    let mut notify: Vec<lumi::Notify> = Vec::new();
+    let mut notify: Vec<crystal::Notify> = Vec::new();
     for e in entries {
         if !e.enabled {
             continue;
         }
-        let (mut n, _tree) = lumi::dispatch_event(
+        let (mut n, _tree) = crystal::dispatch_event(
             &e.runtime,
-            &lumi::ListenerTarget::System(event.clone()),
+            &crystal::ListenerTarget::System(event.clone()),
             "",
             None,
         )
@@ -540,14 +540,14 @@ listen Backup_Button.click:
         std::fs::write(dir.join("main.crystal"), src).unwrap();
         let reg = Arc::new(Mutex::new(PluginRegistry::new()));
         // 直接构造运行时并注册（避开 tauri AppHandle 依赖）
-        let runtime = lumi::build_runtime(src, dir.clone()).expect("build_runtime");
+        let runtime = crystal::build_runtime(src, dir.clone()).expect("build_runtime");
         let entry = PluginEntry {
             id: "autosave".to_string(),
             dir: dir.clone(),
             runtime: Arc::new(Mutex::new(runtime)),
             enabled: true,
             builtin: true,
-            manifest: manifest_json(&lumi::build_runtime(src, dir.clone()).unwrap()),
+            manifest: manifest_json(&crystal::build_runtime(src, dir.clone()).unwrap()),
         };
         reg.lock().unwrap().plugins.insert("autosave".to_string(), entry.clone());
 
@@ -556,9 +556,9 @@ listen Backup_Button.click:
             .build()
             .unwrap();
         let (notify, tree) = rt_runtime
-            .block_on(lumi::dispatch_event(
+            .block_on(crystal::dispatch_event(
                 &entry.runtime,
-                &lumi::ListenerTarget::Control("Backup_Button".to_string()),
+                &crystal::ListenerTarget::Control("Backup_Button".to_string()),
                 "click",
                 None,
             ))
@@ -607,7 +607,7 @@ listen Backup_Button.click:
             let target = temp_root(&format!("roundtrip-{}", ext));
             write_and_extract_package(&target, ext);
             let src = std::fs::read_to_string(target.join("main.crystal")).unwrap();
-            let rt = lumi::build_runtime(&src, target.clone()).expect("Lumi 解析失败");
+            let rt = crystal::build_runtime(&src, target.clone()).expect("Crystal 解析失败");
             assert_eq!(rt.meta.name, "Test Plugin", "{} 包解析出的元信息不对", ext);
             assert!(rt.controls.iter().any(|c| c.name == "Go" && c.ctype == "button"));
             let _ = std::fs::remove_dir_all(&target);
@@ -628,7 +628,7 @@ listen Backup_Button.click:
         let reg = Arc::new(Mutex::new(PluginRegistry::new()));
         // 单文件加载：读取文件 → build_runtime → 注册，不经目录形态
         let src = std::fs::read_to_string(&file).unwrap();
-        let rt = lumi::build_runtime(&src, root.clone()).expect("Lumi 解析失败");
+        let rt = crystal::build_runtime(&src, root.clone()).expect("Crystal 解析失败");
         let manifest = manifest_json(&rt);
         assert_eq!(manifest["name"], "Hello");
         assert_eq!(manifest["icon"], "", "单文件无图标，icon 应为空串（前端回退默认图标）");
