@@ -37,10 +37,6 @@ const props = defineProps<{
 const javaPath = ref('')
 const gameDir = ref('')
 const autoUpdate = ref(true)
-/** 发现新版本后自动后台下载（下载不影响使用，安装仍需确认） */
-const autoDownloadUpdate = ref(true)
-/** 下载完成后自动退出安装并重启（默认关，避免打断正在游戏的用户） */
-const autoRestartUpdate = ref(false)
 const SIDEBAR_KEYS = ['home', 'version', 'download', 'terracotta', 'music', 'ai', 'pluginCenter', 'settings'] as const
 const sidebarVisible = ref<Record<string, boolean>>({})
 const javaArgs = ref('')
@@ -202,8 +198,6 @@ async function loadConfig() {
     aiEnabled.value = config.ai_enabled === true
     aiThinking.value = config.ai_thinking !== false
     autoUpdate.value = config.auto_update !== false
-    autoDownloadUpdate.value = config.auto_download_update !== false
-    autoRestartUpdate.value = config.auto_restart_update === true
     javaArgs.value = (config.java_args as string) || ''
     msUuid.value = (config.ms_uuid as string) || ''
     preferOffline.value = config.prefer_offline === true
@@ -306,8 +300,6 @@ async function saveAutoUpdate() {
   try {
     const config = await getConfig()
     config.auto_update = autoUpdate.value
-    config.auto_download_update = autoDownloadUpdate.value
-    config.auto_restart_update = autoRestartUpdate.value
     await saveConfig(config)
   } catch {
     // 静默失败
@@ -889,22 +881,6 @@ function handleVersionClick(e: MouseEvent) {
           <input type="checkbox" v-model="autoUpdate" @change="saveAutoUpdate" />
           <span class="slider"></span>
           <span class="toggle-label">{{ t('settings.autoUpdate') }}</span>
-        </label>
-      </div>
-
-      <div class="setting-card">
-        <label class="toggle-switch full">
-          <input type="checkbox" v-model="autoDownloadUpdate" @change="saveAutoUpdate" />
-          <span class="slider"></span>
-          <span class="toggle-label">{{ t('settings.autoDownloadUpdate') }}</span>
-        </label>
-      </div>
-
-      <div class="setting-card">
-        <label class="toggle-switch full">
-          <input type="checkbox" v-model="autoRestartUpdate" @change="saveAutoUpdate" />
-          <span class="slider"></span>
-          <span class="toggle-label">{{ t('settings.autoRestartUpdate') }}</span>
         </label>
       </div>
     </div>

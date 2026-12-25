@@ -1,39 +1,15 @@
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
-import {
-  checkForUpdates,
-  openUrl,
-  getConfig,
-  prepareSelfUpdate,
-  applySelfUpdate,
-  listenDownloadFileProgress,
-  listenSelfUpdateStage,
-  type UpdateCheckInfo,
-  type PreparedUpdate,
-} from '../utils/tauri'
+import { ref, computed } from 'vue'
+import { checkForUpdates, openUrl, type UpdateCheckInfo } from '../utils/tauri'
 import { useI18n } from 'vue-i18n'
 
 const { t, locale } = useI18n()
 
-/**
- * 弹窗状态机：
- *   available ──点「下载并安装」──▶ working ──就绪──▶ ready ──点「立即重启并更新」──▶ applying
- *                                     └──失败──▶ error ──重试──▶ working
- * 下载与校验过程中随时可以关掉弹窗，下载不会中断；下次打开直接跳到 ready。
- */
-type Phase = 'available' | 'working' | 'ready' | 'error' | 'applying'
+/** 接口没给下载地址时的兜底：官网首页 */
+const SITE_URL = 'https://crystallauncher.cn/'
 
 const visible = ref(false)
 const info = ref<UpdateCheckInfo | null>(null)
-const phase = ref<Phase>('available')
-const stageText = ref('')
-const progress = ref(0)
-const errorMsg = ref('')
-const prepared = ref<PreparedUpdate | null>(null)
-/** 下载进行中（跨弹窗开关保留，用来避免重复触发下载） */
-const busy = ref(false)
-/** 设置项：下载完成后是否直接更新重启（默认关） */
-const autoRestart = ref(false)
 
 /**
  * 本次更新说明。官网接口的 `notes` 有两种形态：
@@ -55,177 +31,25 @@ const changelog = computed(() => {
   return typeof pick === 'string' ? pick.trim() : ''
 })
 
-/** 能走自更新：服务端提供了更新包，且路径闸门通过 */
-const canSelfUpdate = computed(
-  () => !!info.value?.updatePackage && info.value?.capability?.supported !== false,
-)
-
-const primaryText = computed(() => {
-  if (!canSelfUpdate.value) return t('app.update.openSite')
-  switch (phase.value) {
-    case 'working':
-      // 下载中按钮只是占位并禁用，别显示成「立即重启并更新」
-      return t('app.update.downloading')
-    case 'ready':
-    case 'applying':
-      return t('app.update.installNow')
-    case 'error':
-      return t('common.retry')
-    default:
-      return t('app.update.downloadAndInstall')
-  }
-})
-
-const primaryDisabled = computed(
-  () => canSelfUpdate.value && (phase.value === 'working' || phase.value === 'applying'),
-)
-
-// ===== 事件监听（下载进度 + 校验/解压阶段）=====
-/**
- * 卡住看门狗：下载超过 45 秒没有任何进度回调，就认为卡死了。
- * 不做这个的话，服务端半路不回数据时进度条会永远停在某个百分比。
- */
-let stallTimer: ReturnType<typeof setTimeout> | null = null
-const STALL_MS = 90_000
-
-function clearStall() {
-  if (stallTimer) {
-    clearTimeout(stallTimer)
-    stallTimer = null
-  }
-}
-
-function armStall() {
-  clearStall()
-  stallTimer = setTimeout(() => {
-    if (phase.value !== 'working') return
-    phase.value = 'error'
-    busy.value = false
-    errorMsg.value = t('app.update.stalled')
-  }, STALL_MS)
-}
-
-let unlistenProgress: (() => void) | null = null
-let unlistenStage: (() => void) | null = null
-let listenersReady = false
-
-async function ensureListeners() {
-  if (listenersReady) return
-  listenersReady = true
-  unlistenProgress = await listenDownloadFileProgress((p: any) => {
-    if (!busy.value) return
-    // 分块下载时后端可能只推 downloaded / progress，不推 stage；
-    // 这里必须重置看门狗，否则只要下载超过 45 秒就会误报 stalled。
-    armStall()
-    if (typeof p?.progress === 'number') {
-      progress.value = Math.min(100, Math.max(progress.value, Math.round(p.progress)))
-    }
-    if (p?.stage) stageText.value = String(p.stage)
-  })
-  unlistenStage = await listenSelfUpdateStage((p) => {
-    if (!busy.value) return
-    if (p?.message) stageText.value = p.message
-    armStall()
-  })
-}
-
-function releaseListeners() {
-  unlistenProgress?.()
-  unlistenStage?.()
-  unlistenProgress = null
-  unlistenStage = null
-  listenersReady = false
-}
-
-onUnmounted(releaseListeners)
-
-// ===== 启动检查 =====
 /** 启动时调用：有新版才弹窗 */
 async function check() {
   try {
     const result = await checkForUpdates()
     if (!result.hasUpdate) return
     info.value = result
-
-    // 上一次自动更新没走完（helper 写了 FAIL 日志）→ 直接把原因摆出来
-    if (result.lastApplyError) {
-      errorMsg.value = result.lastApplyError
-      phase.value = 'error'
-    } else if (busy.value) {
-      // 下载还在进行中，保持当前阶段
-    } else if (prepared.value && prepared.value.version === result.latest) {
-      phase.value = 'ready'
-    } else {
-      phase.value = 'available'
-      progress.value = 0
-      stageText.value = ''
-      errorMsg.value = ''
-    }
     visible.value = true
-
-    // 只读「下载完成后自动重启」这一个开关。
-    // 下载本身必须等用户看完更新说明、点了按钮再开始 —— 不要一上来就悄悄拉几百 MB。
-    if (!busy.value && phase.value === 'available') {
-      try {
-        const config = await getConfig()
-        autoRestart.value = config.auto_restart_update === true
-      } catch {
-        // 读配置失败就按默认（不自动重启）
-      }
-    }
   } catch {
     // 网络失败静默，不打扰启动
   }
 }
 
-// ===== 下载 → 校验 → 解压 =====
-async function startInstall() {
-  const pkg = info.value?.updatePackage
-  if (!pkg || !canSelfUpdate.value || busy.value) return
-
-  busy.value = true
-  phase.value = 'working'
-  armStall()
-  progress.value = 0
-  stageText.value = t('app.update.downloading')
-  errorMsg.value = ''
-  await ensureListeners()
-
-  try {
-    const result = await prepareSelfUpdate(pkg.url, pkg.sha256, info.value!.latest)
-    prepared.value = result
-    progress.value = 100
-    phase.value = 'ready'
-    // 用户勾了「下载完成后自动重启」才会自动走下去
-    if (autoRestart.value) await applyNow()
-  } catch (err) {
-    errorMsg.value = String(err)
-    phase.value = 'error'
-  } finally {
-    busy.value = false
-    clearStall()
-  }
+function handleClose() {
+  visible.value = false
 }
 
-// ===== 退出并安装 =====
-async function applyNow() {
-  const version = info.value?.latest
-  if (!version) return
-  phase.value = 'applying'
-  try {
-    // 后端派发更新进程后会让应用退出；能走到 catch 说明没派发成功
-    await applySelfUpdate(version)
-  } catch (err) {
-    errorMsg.value = String(err)
-    phase.value = 'error'
-  }
-}
-
-/** 不支持自更新 / 失败兜底：打开官网下载页 */
-async function handleOpenSite() {
-  const info0 = info.value
-  const fallback = info0?.channel === 'stable' ? info0?.stableDownload : info0?.betaDownload
-  const target = info0?.updatePackage?.url || info0?.downloadUrl || fallback || 'https://crystallauncher.cn'
+/** 更新动作：打开官网，由用户自行下载安装 */
+async function handleGoToSite() {
+  const target = info.value?.downloadUrl || SITE_URL
   visible.value = false
   try {
     await openUrl(target)
@@ -234,24 +58,13 @@ async function handleOpenSite() {
   }
 }
 
-async function handlePrimary() {
-  if (!canSelfUpdate.value) return handleOpenSite()
-  if (phase.value === 'available' || phase.value === 'error') return startInstall()
-  if (phase.value === 'ready') return applyNow()
-}
-
-function handleClose() {
-  visible.value = false
-  // 已下载的包不删除：下次打开弹窗会直接复用（后端按版本号识别）
-}
-
 defineExpose({ check })
 </script>
 
 <template>
   <Transition name="modal">
     <div v-if="visible" class="modal-overlay" @click.self="handleClose">
-      <div class="modal-card">
+      <div class="modal-card" role="dialog" aria-modal="true">
         <div class="modal-header">
           <span class="modal-title">{{ t('app.update.newVersion', { version: info?.latest }) }}</span>
           <button class="close-btn" @click="handleClose" :aria-label="t('common.close')">
@@ -262,52 +75,17 @@ defineExpose({ check })
           </button>
         </div>
         <div class="modal-body">
-          <p class="update-line">{{ t('app.update.current') }} <strong>{{ info?.current }}</strong></p>
-          <p class="update-line latest">{{ t('app.update.latest') }} <strong>{{ info?.latest }}</strong></p>
+          <p class="update-line">{{ t('app.update.latest') }} <strong>{{ info?.latest }}</strong></p>
 
           <!-- 本次更新内容（来自官网接口的 notes） -->
           <div v-if="changelog" class="update-notes">
             <p class="update-notes-title">{{ t('app.update.whatsNew') }}</p>
             <pre class="update-notes-body">{{ changelog }}</pre>
           </div>
-
-          <!-- 下载 / 校验 / 解压 -->
-          <template v-if="phase === 'working'">
-            <div class="update-progress-head">
-              <span class="update-hint progress">{{ stageText }}</span>
-              <span class="update-percent">{{ progress }}%</span>
-            </div>
-            <div class="update-progress-bar">
-              <div class="update-progress-fill" :style="{ width: progress + '%' }"></div>
-            </div>
-          </template>
-
-          <!-- 已就绪，等用户点确认 -->
-          <p v-else-if="phase === 'ready'" class="update-hint ready">
-            <strong>{{ t('app.update.readyTitle') }}</strong><br />
-            {{ t('app.update.readyHint') }}
-          </p>
-
-          <!-- 已经在退出了 -->
-          <p v-else-if="phase === 'applying'" class="update-hint">{{ t('app.update.readyHint') }}</p>
-
-          <!-- 失败 -->
-          <p v-else-if="phase === 'error'" class="update-hint error">
-            <strong>{{ t('app.update.failedTitle') }}</strong><br />
-            {{ errorMsg }}
-          </p>
-
-          <!-- 安装方式不支持自动更新（开发模式 / 只读位置 / 直接从 dmg 运行） -->
-          <p v-else-if="!canSelfUpdate" class="update-hint">
-            {{ t('app.update.unsupported') }}<br />
-            <span v-if="info?.capability?.reason" class="update-detail">{{ info.capability.reason }}</span>
-          </p>
         </div>
         <div class="modal-footer">
           <button class="ghost-btn" @click="handleClose">{{ t('app.update.later') }}</button>
-          <button class="confirm-btn" :disabled="primaryDisabled" @click="handlePrimary">
-            {{ primaryText }}
-          </button>
+          <button class="confirm-btn" @click="handleGoToSite">{{ t('app.update.goToWebsite') }}</button>
         </div>
       </div>
     </div>
@@ -326,12 +104,12 @@ defineExpose({ check })
 }
 
 .modal-card {
-  background: var(--panel-bg, #1c1c1e);
+  background: var(--popup-bg, #ffffff);
   border: 1px solid var(--border-color);
   border-radius: 16px;
   width: 460px;
   max-width: 90vw;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--popup-shadow);
   overflow: hidden;
 }
 
@@ -378,75 +156,7 @@ defineExpose({ check })
 
 .update-line strong {
   font-weight: 600;
-  color: var(--text-color);
-}
-
-.update-line.latest strong {
   color: var(--accent-color);
-}
-
-/* 下载中：阶段文案 + 右侧百分比，进度条在下面。
-   百分比不放在条内 —— 条内文字要同时压在两段底色上，浅色主题下根本看不清。 */
-.update-progress-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.update-hint.progress {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.update-percent {
-  flex: none;
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-color);
-}
-
-/* 进度条：与设置页工具箱下载器同一套视觉 */
-.update-progress-bar {
-  position: relative;
-  width: 100%;
-  height: 18px;
-  background: var(--button-bg);
-  border-radius: 9px;
-  overflow: hidden;
-}
-
-.update-progress-fill {
-  height: 100%;
-  background: var(--accent-color);
-  border-radius: 9px;
-  transition: width 0.3s ease;
-}
-
-.update-hint {
-  font-family: Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', SimHei, Arial, Helvetica, sans-serif;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--label-color);
-  word-break: break-word;
-}
-
-.update-hint strong {
-  font-weight: 600;
-  color: var(--text-color);
-}
-
-.update-hint.ready strong {
-  color: var(--accent-color);
-}
-
-.update-detail {
-  font-size: 12px;
-  opacity: 0.75;
 }
 
 .modal-footer {
@@ -483,15 +193,8 @@ defineExpose({ check })
   transition: opacity 0.15s, transform 100ms ease;
 }
 
+.confirm-btn:hover { opacity: 0.9; }
 .confirm-btn:active { transform: scale(0.96); }
-
-/* 禁用态必须在 :active 之后 —— 同权重靠源码顺序决胜 */
-.confirm-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.confirm-btn:disabled:active { transform: none; }
 
 /* Transition */
 .modal-enter-active { transition: opacity 0.25s ease; }
@@ -507,30 +210,33 @@ defineExpose({ check })
   .confirm-btn,
   .confirm-btn:active,
   .modal-enter-active .modal-card,
-  .modal-leave-active .modal-card,
-  .update-progress-fill { transition: none; transform: none; }
+  .modal-leave-active .modal-card { transition: none; transform: none; }
 }
 
 .update-notes {
-  margin: 10px 0 4px;
+  margin: 4px 0 0;
   padding: 10px 12px;
   max-height: 220px;
   overflow-y: auto;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(127, 127, 127, 0.08);
+  border: 1px solid var(--border-color);
 }
+
 .update-notes-title {
   margin: 0 0 6px;
   font-size: 0.82rem;
   font-weight: 700;
+  color: var(--text-color);
   opacity: 0.75;
 }
+
 .update-notes-body {
   margin: 0;
   font-family: inherit;
   font-size: 0.84rem;
   line-height: 1.6;
+  color: var(--text-color);
   white-space: pre-wrap;
   word-break: break-word;
   opacity: 0.9;

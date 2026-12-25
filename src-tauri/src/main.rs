@@ -7,7 +7,6 @@ mod music;
 mod plugins;
 #[cfg(target_os = "macos")]
 mod touchbar;
-mod updater;
 
 use crystal_core::auth::{self, DeviceCodeState};
 use crystal_core::net::{ModSearchResult, url_encode};
@@ -127,12 +126,6 @@ pub struct AppConfig {
     /// 自动检查更新（启动时请求官方版本 API，发现新版本弹窗提示）
     #[serde(default = "default_true")]
     pub auto_update: bool,
-    /// 发现新版本后是否自动开始下载。默认关：先让用户看清更新内容，点「下载并安装」才下。
-    #[serde(default = "default_false")]
-    pub auto_download_update: bool,
-    /// 下载完成后自动退出并安装重启（默认关 —— 不打断正在游戏的用户）
-    #[serde(default = "default_false")]
-    pub auto_restart_update: bool,
     /// 用户自定义 Java 启动参数（设置→高级设置），空格分隔
     #[serde(default)]
     pub java_args: String,
@@ -167,9 +160,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_false() -> bool {
-    false
-}
 
 fn default_last_seen_version() -> String {
     String::new()
@@ -222,8 +212,6 @@ impl Default for AppConfig {
             ai_thinking: true,
             last_seen_version: String::new(),
             auto_update: true,
-            auto_download_update: false,
-            auto_restart_update: false,
             java_args: String::new(),
             ever_launched_online: false,
             known_mainland: None,
@@ -10345,6 +10333,9 @@ async fn mark_changelog_seen(app_handle: tauri::AppHandle, version: String) -> R
 /// Cargo 版本 "1.0.0" 与 "v1.0" 是同一个版本，统一用它做比较基准。
 const CURRENT_VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
+/// 官网首页：接口没给下载地址时，「前往官网下载」就打开它
+const SITE_URL: &str = "https://crystallauncher.cn/";
+
 /// 版本阶段：alpha < beta < RC < 正式版。同一阶段再比阶段号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum VersionStage {
@@ -10423,30 +10414,13 @@ fn label_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 #[serde(rename_all = "camelCase")]
 struct UpdateCheckResult {
     has_update: bool,
-    current: String,
     latest: String,
-    channel: String,
-    beta: Option<String>,
-    stable: Option<String>,
-    beta_download: Option<String>,
-    stable_download: Option<String>,
-    /// API 新增：按平台返回的下载地址
-    win_download: Option<String>,
-    mac_download: Option<String>,
-    /// API 新增：Linux .deb 直链（官网接口填了才有值）
-    linux_download: Option<String>,
-    /// 已按当前运行平台解析好的最终下载地址（前端直接用它）
-    download_url: Option<String>,
     /// 本次更新说明（官网接口的 `notes`）：
     /// 既接受 `{"zh-CN": "...", "en": "..."}` 按语言给，也接受一整段字符串。
     /// 原样转给前端，由前端按当前界面语言挑一条显示。
     notes: Option<serde_json::Value>,
-    /// 自更新包（服务端还没提供新字段时为 null → 前端退回「打开浏览器下载」）
-    update_package: Option<updater::UpdatePackage>,
-    /// 自更新能力：路径安全闸门 + 安装目录可写性
-    capability: updater::UpdateCapability,
-    /// 上一次自动更新失败的原因（读取后即清空，避免反复提示）
-    last_apply_error: Option<String>,
+    /// 官网下载页地址 —— 界面上的「前往官网下载」直接打开它
+    download_url: String,
 }
 
 /// 请求官方版本 API，比对当前版本，返回是否有新版本（失败时返回错误，前端静默忽略）
@@ -10473,39 +10447,23 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
 
     let v = &json["version"];
     let latest = v["latest"].as_str().unwrap_or("").to_string();
-    let channel = v["channel"].as_str().unwrap_or("").to_string();
-    let beta = v["beta"].as_str().map(|s| s.to_string());
-    let stable = v["stable"].as_str().map(|s| s.to_string());
-    let beta_download = v["beta_download"].as_str().map(|s| s.to_string());
-    let stable_download = v["stable_download"].as_str().map(|s| s.to_string());
 
-    // API 新增的平台专属字段（仅取非空值）
-    let non_empty = |s: &Option<String>| s.clone().filter(|v| !v.is_empty());
-    let win_download = non_empty(&v["win_download"].as_str().map(|s| s.to_string()));
-    let mac_download = non_empty(&v["mac_download"].as_str().map(|s| s.to_string()));
-    let linux_download = non_empty(&v["linux_download"].as_str().map(|s| s.to_string()));
-
-    // 解析本次实际使用的下载地址：
-    // 1) 当前平台的专属字段优先（避免 macOS 用户被导到 Windows 包）
-    // 2) 回退到渠道字段（stable/beta）
-    // 3) 最后兜底另一个渠道字段；beta_download 仍指向 Windows 包，兼容老版本
+    // 下载地址：当前平台的专属字段优先（避免 macOS 用户被导到 Windows 包），
+    // 其次用接口里的 stable_download，都没填就打开官网首页
+    let non_empty = |s: Option<&str>| {
+        s.map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     let platform_download = if cfg!(target_os = "macos") {
-        mac_download.clone()
+        v["mac_download"].as_str()
     } else if cfg!(target_os = "windows") {
-        win_download.clone()
+        v["win_download"].as_str()
     } else {
-        // Linux：官网提供 linux_download（.deb 直链）时优先使用，否则走渠道兜底
-        linux_download.clone()
+        v["linux_download"].as_str()
     };
-    let channel_download = if channel == "stable" {
-        stable_download.clone()
-    } else {
-        beta_download.clone()
-    };
-    let download_url = non_empty(&platform_download)
-        .or_else(|| non_empty(&channel_download))
-        .or_else(|| non_empty(&beta_download))
-        .or_else(|| non_empty(&stable_download));
+    let download_url = non_empty(platform_download)
+        .or_else(|| non_empty(v["stable_download"].as_str()))
+        .unwrap_or_else(|| SITE_URL.to_string());
 
     // 更新说明：`notes` 可以是「按语言分组的对象」或「一整段文本」，两种都原样透传
     let notes = match &v["notes"] {
@@ -10516,203 +10474,16 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         _ => None,
     };
 
-    let current = CURRENT_VERSION_LABEL.to_string();
     // 支持 alpha / beta / RC / 正式版的先后关系（旧版只比数字，RC 会被误判为「没有新版本」）
-    let has_update =
-        !latest.is_empty() && label_cmp(&latest, &current) == std::cmp::Ordering::Greater;
-
-    // 自更新包：服务端没给（老 API）就是 None，前端自动退回「打开浏览器下载」
-    let update_package = updater::pick_package(v);
+    let has_update = !latest.is_empty()
+        && label_cmp(&latest, CURRENT_VERSION_LABEL) == std::cmp::Ordering::Greater;
 
     Ok(UpdateCheckResult {
         has_update,
-        current,
         latest,
-        channel,
-        beta,
-        stable,
-        beta_download,
-        stable_download,
-        win_download,
-        mac_download,
-        linux_download,
-        download_url,
         notes,
-        update_package,
-        capability: updater::detect_capability(),
-        last_apply_error: updater::take_last_error(),
+        download_url,
     })
-}
-
-// ========== 7.4 应用自更新 ==========
-//
-// 三段式设计，对应前端的三个状态：
-//   1. self_update_prepare —— 下载 + 校验 + 解压到工作目录，返回就绪信息（可重复调用/覆盖）
-//   2. self_update_apply   —— 派发 helper 并退出应用，之后由 helper 完成替换
-//   3. self_update_discard —— 用户点了「稍后再说」，丢掉已下载的包
-//
-// 关键：**替换发生在应用退出之后**（详见 updater 模块头注释）。
-
-/// 已就绪的更新包
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PreparedUpdate {
-    version: String,
-    /// 就绪位置（.app / 新 exe），仅用于展示
-    staged: String,
-    /// 解压后的字节数（0 表示未知）
-    staged_bytes: u64,
-    /// 目标安装位置
-    target: String,
-}
-
-fn dir_size(path: &Path) -> u64 {
-    if path.is_file() {
-        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    }
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|e| {
-            let p = e.path();
-            if p.is_dir() {
-                dir_size(&p)
-            } else {
-                fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
-            }
-        })
-        .sum()
-}
-
-/// 下载更新包到工作目录（含校验与解压）。任何一步失败都会清掉半个包，保证幂等。
-#[tauri::command]
-async fn self_update_prepare(
-    window: Window,
-    url: String,
-    sha256: Option<String>,
-    version: String,
-) -> Result<PreparedUpdate, String> {
-    // 闸门先过：位置不对就别浪费时间下载
-    let target = updater::resolve_target()?;
-
-    // 版本号会被拼进路径，先清洗；同时防止构造出越界路径
-    let version = updater::safe_version(&version);
-    if version.is_empty() {
-        return Err("版本号为空，无法准备更新".into());
-    }
-
-    let workdir = updater::workdir_for(&version);
-
-    // 已经就绪的同一版本（用户上次点了「稍后再说」）→ 直接复用，不重复下载
-    if let Ok(plan) = updater::ApplyPlan::load_for(&version) {
-        return Ok(PreparedUpdate {
-            version: version.clone(),
-            staged_bytes: dir_size(&plan.staged),
-            staged: plan.staged.display().to_string(),
-            target: plan.target.display().to_string(),
-        });
-    }
-
-    updater::clear_workspace();
-    fs::create_dir_all(&workdir).map_err(|e| format!("创建更新目录失败: {}", e))?;
-
-    let fail = |msg: String, workdir: &PathBuf| -> String {
-        let _ = fs::remove_dir_all(workdir);
-        msg
-    };
-
-    // 1) 下载（复用工具箱那套 32 线程分段下载 + 进度事件）
-    let pkg_name = if cfg!(target_os = "macos") {
-        "package.zip"
-    } else {
-        "lumia-launcher.new.exe"
-    };
-    let pkg = workdir.join(pkg_name);
-    download_file(
-        url.clone(),
-        pkg.to_string_lossy().to_string(),
-        window.clone(),
-    )
-    .await
-    .map_err(|e| fail(format!("下载失败: {}", e), &workdir))?;
-
-    let bytes = fs::metadata(&pkg).map(|m| m.len()).unwrap_or(0);
-    if bytes == 0 {
-        return Err(fail("下载到的文件是空的".into(), &workdir));
-    }
-
-    // 2) 完整性校验（服务端给了哈希才校验；没给就只能靠 HTTPS）
-    if let Some(expected) = sha256.as_deref().map(|s| s.trim().to_lowercase()) {
-        if !expected.is_empty() {
-            let _ = window.emit(
-                "self-update-stage",
-                json!({ "stage": "verifying", "message": "正在校验文件完整性..." }),
-            );
-            let actual = updater::sha256_file(&pkg).map_err(|e| fail(e, &workdir))?;
-            if actual != expected {
-                return Err(fail(
-                    "文件校验失败（可能与服务端描述不一致），已删除，请重试".into(),
-                    &workdir,
-                ));
-            }
-        }
-    }
-
-    // 3) 就位准备
-    #[cfg(target_os = "macos")]
-    let staged = {
-        let _ = window.emit(
-            "self-update-stage",
-            json!({ "stage": "extracting", "message": "正在解压..." }),
-        );
-        let stage = workdir.join("stage");
-        updater::extract_macos_package(&pkg, &stage).map_err(|e| fail(e, &workdir))?
-    };
-
-    #[cfg(target_os = "windows")]
-    let staged = {
-        updater::verify_windows_exe(&pkg).map_err(|e| fail(e, &workdir))?;
-        pkg.clone()
-    };
-
-    // Linux 等平台暂不支持自更新：这里直接返回错误。staged 显式标注为 PathBuf，
-    // 否则该分支的 `return` 会让 staged 推导成 never 类型（!），报 E0599/E0308。
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let staged: PathBuf = {
-        return Err("当前平台暂不支持自动更新".into());
-    };
-
-    // 4) 落盘更新计划（apply 时按它执行，且会重新校验，不信任前端传参）
-    let plan = updater::ApplyPlan {
-        version: version.clone(),
-        target: target.bundle.clone(),
-        staged: staged.clone(),
-        workdir: workdir.clone(),
-        created_at: updater::now_secs(),
-    };
-    plan.save(&workdir).map_err(|e| fail(e, &workdir))?;
-
-    Ok(PreparedUpdate {
-        version,
-        staged: staged.display().to_string(),
-        staged_bytes: dir_size(&staged),
-        target: target.bundle.display().to_string(),
-    })
-}
-
-/// 派发 helper 并退出应用 —— 调用后本进程就不再存在了
-#[tauri::command]
-async fn self_update_apply(app: tauri::AppHandle, version: String) -> Result<(), String> {
-    let plan = updater::ApplyPlan::load_for(&version)?;
-    updater::spawn_helper(&plan)?;
-
-    // 给前端的 invoke 留一点返回时间，然后立刻退出：
-    // 主进程退出后安装目录里的文件才真正没人占用
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    app.exit(0);
-    Ok(())
 }
 
 // ========== 8. 扫描 Java 路径 ==========
@@ -10941,14 +10712,6 @@ async fn touchbar_update_active_items(app: tauri::AppHandle, active: Vec<String>
 
 // ========== 主函数 ==========
 fn main() {
-    // 自更新 helper 模式：本进程是被上一版派发出来做替换的，不是正常启动应用。
-    // 必须早于任何 Tauri 初始化 —— 它只是同一个二进制换了入口。
-    if let Some(code) = updater::run_helper_if_requested() {
-        std::process::exit(code);
-    }
-    // 清掉上次更新留下的残留（Windows 的 .old 文件与 helper 副本）
-    updater::cleanup_leftovers();
-
     // 品牌改名迁移：旧版数据在 ~/…/Lumia，新版在 ~/…/Crystal。
     // 必须早于下面所有路径计算，否则第一启动会以为用户是全新安装、重新下载几 GB。
     migrate_legacy_app_dir();
@@ -11069,8 +10832,6 @@ fn main() {
             get_app_version,
             mark_changelog_seen,
             check_for_updates,
-            self_update_prepare,
-            self_update_apply,
             get_java_paths,
             get_required_java,
             start_device_auth,
