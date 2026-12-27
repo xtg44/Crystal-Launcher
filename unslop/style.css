@@ -208,6 +208,15 @@ i { font-style: normal; }
   margin-bottom: 38px;
 }
 
+/* H1 下方的一行定位说明：承载中文关键词（我的世界启动器），视觉上比描述更轻 */
+.hero-sub {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink-dim);
+  letter-spacing: 0.02em;
+  margin: -10px 0 18px;
+}
+
 .hero-cta { margin-bottom: 72px; }
 
 /* ---- launcher window ---- */

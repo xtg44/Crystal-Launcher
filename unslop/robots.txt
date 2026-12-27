@@ -1,0 +1,12 @@
+# Crystal Launcher
+User-agent: *
+Allow: /
+
+# 接口与安装包不需要被索引，省下抓取配额
+Disallow: /api.php
+Disallow: /download/
+
+# 语言变体与首页共用同一份页面，仅 query 不同，百度不必重复抓取
+Clean-param: lang /
+
+Sitemap: https://crystallauncher.cn/sitemap.xml
