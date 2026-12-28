@@ -43,7 +43,8 @@ fn version_ge(a: &str, b: &str) -> bool {
     version_cmp(a, b) != std::cmp::Ordering::Less
 }
 
-// ========== 辅助：带时间戳的下载日志（终端 + 版本目录 downloads/lumia.log） ==========
+// ========== 辅助：带时间戳的下载日志（终端 + 启动器数据目录 logs/download.log） ==========
+// 注意：日志属于启动器自己的东西，不能写进 versions/<版本>，那里只放 Minecraft 的存档/模组等游戏文件。
 static DOWNLOAD_LOG_FILE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
     std::sync::OnceLock::new();
 
@@ -259,6 +260,11 @@ fn app_base_dir_for(name: &str) -> PathBuf {
             return PathBuf::from(home).join("Library/Application Support").join(name);
         }
     } else if cfg!(target_os = "linux") {
+        // 遵循 XDG 规范：设置了 XDG_DATA_HOME 就听它的（Red Hat 系 / Arch 用户常自定义），
+        // 否则退回标准位置 ~/.local/share
+        if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(data_home).join(name);
+        }
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(".local/share").join(name);
         }
@@ -533,6 +539,15 @@ fn java_exe_name() -> &'static str {
     }
 }
 
+/// JAVA_HOME 里多个路径的分隔符：Windows 是 ';'，类 Unix 是 ':'（Java 自身约定）
+fn java_home_separator() -> char {
+    if cfg!(windows) {
+        ';'
+    } else {
+        ':'
+    }
+}
+
 /// Windows 注册表读取已安装 JDK/JRE 的 JavaHome（无论装在哪个盘都能找到）
 #[cfg(windows)]
 fn java_from_registry() -> Option<String> {
@@ -659,7 +674,7 @@ fn collect_java_paths() -> Vec<String> {
 
     for var in ["JAVA_HOME", "JDK_HOME"] {
         if let Ok(home) = std::env::var(var) {
-            for part in home.split(';') {
+            for part in home.split(java_home_separator()) {
                 let java_exe = PathBuf::from(part.trim().trim_matches('"'))
                     .join("bin")
                     .join(java_exe_name());
@@ -755,7 +770,7 @@ fn detect_java_executable() -> Option<String> {
     // 1. 环境变量
     for var in ["JAVA_HOME", "JDK_HOME"] {
         if let Ok(home) = std::env::var(var) {
-            for part in home.split(';') {
+            for part in home.split(java_home_separator()) {
                 let p = PathBuf::from(part.trim().trim_matches('"'))
                     .join("bin")
                     .join(java_exe_name());
@@ -770,6 +785,24 @@ fn detect_java_executable() -> Option<String> {
     {
         if let Some(p) = java_from_registry() {
             return Some(p);
+        }
+    }
+
+    // 1.5 Linux 发行版包管理器装的 java 通常只在 PATH 里（Arch 的 /usr/bin/java 由 archlinux-java 管理），
+    // 没有 JAVA_HOME 也没有独立目录，这里直接按常见 bin 目录探测，避免误报「找不到 Java」。
+    #[cfg(target_os = "linux")]
+    {
+        for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
+            let p = Path::new(dir).join(java_exe_name());
+            if p.is_file() {
+                return Some(p.to_str().unwrap().to_string());
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let p = PathBuf::from(home).join(".local/bin").join(java_exe_name());
+            if p.is_file() {
+                return Some(p.to_str().unwrap().to_string());
+            }
         }
     }
 
@@ -895,8 +928,24 @@ fn candidate_java_roots() -> Vec<PathBuf> {
         roots.push(PathBuf::from("/usr/local/opt"));
         roots.push(PathBuf::from("/opt/homebrew/opt"));
     } else {
+        // Linux：发行版包管理器（Arch 的 /usr/lib/jvm 软链、Fedora 的 /usr/lib64/jvm）、
+        // SDKMAN / IDEA 下载的 JDK、Prism / MultiMC 自带运行时
         roots.push(PathBuf::from("/usr/lib/jvm"));
+        roots.push(PathBuf::from("/usr/lib64/jvm"));
+        roots.push(PathBuf::from("/usr/java"));
         roots.push(PathBuf::from("/opt"));
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            for sub in [
+                ".jdks",
+                ".sdkman/candidates/java",
+                ".gradle/jdks",
+                ".local/share/PrismLauncher/java",
+                ".local/share/multimc",
+            ] {
+                roots.push(home.join(sub));
+            }
+        }
     }
     roots
 }
@@ -1052,12 +1101,10 @@ async fn download_game(
     let versions_dir = game_dir.join("versions").join(&version_dir_name);
     let _ = window.emit("download-progress", json!({ "stage": "创建版本目录", "progress": 0 }));
     fs::create_dir_all(&versions_dir).map_err(|e| e.to_string())?;
-    
-    // 下载过程日志落盘到 versions/<版本>/downloads/lumia.log，出问题时可直接查看
-    fs::create_dir_all(versions_dir.join("downloads")).map_err(|e| e.to_string())?;
-    set_download_log_path(versions_dir.join("downloads").join("lumia.log"));
-    dl_log(&format!("本次下载日志文件: {}", versions_dir.join("downloads").join("lumia.log").display()));
-    
+
+    // 版本目录只放游戏自己的文件；下载日志落在启动器数据目录（setup 里已初始化）
+    dl_log(&format!("开始下载版本: {}（目录 {:?}）", final_version, versions_dir));
+
     // 创建版本目录的子文件夹结构
     for subdir in &["mods", "saves", "resourcepacks", "screenshots", "logs", "crash-reports", "shaderpacks"] {
         let _ = fs::create_dir_all(versions_dir.join(subdir));
@@ -5038,6 +5085,288 @@ async fn install_shader_pack(
 
     Ok(ModInstallResult {
         file_name: resolved.file_name.clone(),
+        dependencies: Vec::new(),
+    })
+}
+
+// ========== 3.10d 地图下载（CurseForge Worlds） ==========
+
+/// CurseForge 的「地图（Worlds）」分类 ID。地图是存档而不是模组，下载后要解压进 saves。
+const CURSEFORGE_WORLD_CLASS_ID: u32 = 17;
+
+/// 搜索地图：CurseForge Worlds 分类，按 MC 版本过滤（地图不依赖加载器）
+#[tauri::command]
+async fn search_worlds(
+    app_handle: tauri::AppHandle,
+    query: String,
+    mc_version: String,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<ModSearchResult>, String> {
+    let client = modrinth_client()?;
+    let mut path = format!(
+        "mods/search?gameId=432&classId={}&sortField=6&sortOrder=desc&pageSize={}",
+        CURSEFORGE_WORLD_CLASS_ID,
+        limit.min(50).max(1)
+    );
+    if !query.trim().is_empty() {
+        path.push_str(&format!("&searchFilter={}", url_encode(query.trim())));
+    }
+    if !mc_version.is_empty() {
+        path.push_str(&format!("&gameVersion={}", url_encode(&mc_version)));
+    }
+    if offset > 0 {
+        path.push_str(&format!("&index={}", offset));
+    }
+
+    let json = curseforge_request(&app_handle, &client, &path, None).await?;
+    let mut results = Vec::new();
+    if let Some(data) = json["data"].as_array() {
+        for m in data {
+            // 汇总最新文件支持的 MC 版本（地图的 gameVersions 通常只标主版本）
+            let mut game_versions: Vec<String> = Vec::new();
+            if let Some(files) = m["latestFiles"].as_array() {
+                for f in files {
+                    if let Some(gvs) = f["gameVersions"].as_array() {
+                        for gv in gvs {
+                            if let Some(s) = gv.as_str() {
+                                if !game_versions.iter().any(|v| v == s) {
+                                    game_versions.push(s.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let icon_url = m["logo"]["thumbnailUrl"]
+                .as_str()
+                .or_else(|| m["logo"]["url"].as_str())
+                .unwrap_or("")
+                .to_string();
+            results.push(ModSearchResult {
+                id: m["id"].as_u64().map(|v| v.to_string()).unwrap_or_default(),
+                name: m["name"].as_str().unwrap_or("").to_string(),
+                summary: m["summary"].as_str().unwrap_or("").to_string(),
+                icon_url,
+                source: "curseforge".to_string(),
+                loaders: Vec::new(),
+                game_versions,
+                downloads: m["downloadCount"].as_u64().unwrap_or(0),
+                updated_at: m["dateModified"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// 挑一个可下载的地图文件：优先适配目标 MC 版本的，找不到再退回最新文件。
+/// 返回 (文件名, 下载地址)。
+async fn resolve_world_file(
+    app_handle: &tauri::AppHandle,
+    client: &reqwest::Client,
+    project_id: &str,
+    mc_version: &str,
+) -> Result<(String, String), String> {
+    for with_version_filter in [true, false] {
+        let mut path = format!("mods/{}/files?pageSize=50", url_encode(project_id));
+        if with_version_filter && !mc_version.is_empty() {
+            path.push_str(&format!("&gameVersion={}", url_encode(mc_version)));
+        }
+        let json = curseforge_request(app_handle, client, &path, None).await?;
+        let Some(files) = json["data"].as_array() else {
+            continue;
+        };
+        for f in files {
+            let file_name = f["fileName"].as_str().unwrap_or("");
+            if !file_name.to_lowercase().ends_with(".zip") {
+                continue;
+            }
+            if let Some(url) = f["downloadUrl"].as_str().filter(|u| !u.is_empty()) {
+                return Ok((file_name.to_string(), url.to_string()));
+            }
+            // 部分作者关闭了直链，退回 download-url 接口再取一次
+            let file_id = f["id"].as_u64().unwrap_or(0);
+            let dl_path = format!(
+                "mods/{}/files/{}/download-url",
+                url_encode(project_id),
+                file_id
+            );
+            if let Ok(j) = curseforge_request(app_handle, client, &dl_path, None).await {
+                if let Some(url) = j["data"].as_str().filter(|u| !u.is_empty()) {
+                    return Ok((file_name.to_string(), url.to_string()));
+                }
+            }
+        }
+    }
+    Err("该地图没有可下载的 .zip 文件".to_string())
+}
+
+/// 把世界名清洗成合法目录名（去掉各平台不允许的字符）
+fn sanitize_world_dir_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if (c as u32) < 0x20 => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "world".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+/// 解压地图压缩包到 saves 目录，返回实际的世界文件夹名。
+/// 兼容两种常见打包方式：① 所有文件在单一顶层目录里 ② 文件直接铺在压缩包根目录。
+fn extract_world_zip(
+    zip_path: &Path,
+    saves_dir: &Path,
+    fallback_name: &str,
+) -> Result<String, String> {
+    let file = fs::File::open(zip_path).map_err(|e| format!("打开地图压缩包失败: {}", e))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("读取地图压缩包失败: {}", e))?;
+
+    // 第一步：摸清顶层目录结构，判断解压时是否需要剥掉一层
+    let mut roots: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut has_root_file = false;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩包条目失败: {}", e))?;
+        let name = entry.name().trim_end_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        match name.split_once('/') {
+            Some((first, _)) => {
+                roots.insert(first.to_string());
+            }
+            None => {
+                if entry.is_dir() {
+                    roots.insert(name);
+                } else {
+                    has_root_file = true;
+                }
+            }
+        }
+    }
+    // 只有一个顶层目录、且根目录没有散落文件 → 世界文件夹就用它的名字
+    let strip_root = if !has_root_file && roots.len() == 1 {
+        roots.into_iter().next()
+    } else {
+        None
+    };
+
+    let raw_name = strip_root
+        .clone()
+        .unwrap_or_else(|| sanitize_world_dir_name(fallback_name));
+
+    // 同名存档已存在时追加序号，避免直接覆盖玩家已有的世界
+    let mut world_dir = saves_dir.join(&raw_name);
+    let mut seq = 2;
+    while world_dir.exists() {
+        world_dir = saves_dir.join(format!("{} ({})", raw_name, seq));
+        seq += 1;
+    }
+    fs::create_dir_all(&world_dir).map_err(|e| format!("创建存档目录失败: {}", e))?;
+
+    let prefix = strip_root.map(|r| format!("{}/", r));
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩包条目失败: {}", e))?;
+        let name = entry.name().to_string();
+        let rel = match &prefix {
+            Some(p) => match name.strip_prefix(p.as_str()) {
+                Some(rest) => rest.to_string(),
+                None => continue,
+            },
+            None => name,
+        };
+        let rel = rel.trim_end_matches('/');
+        if rel.is_empty() {
+            continue;
+        }
+        let rel_path = Path::new(rel);
+        // 防目录穿越：只接受普通相对路径（拒绝 ..、绝对路径、盘符）
+        if !rel_path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        let out = world_dir.join(rel_path);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| format!("创建目录失败: {}", e))?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+        }
+        let mut out_file =
+            fs::File::create(&out).map_err(|e| format!("写入存档文件失败: {}", e))?;
+        std::io::copy(&mut entry, &mut out_file).map_err(|e| format!("解压地图失败: {}", e))?;
+    }
+
+    Ok(world_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| raw_name.clone()))
+}
+
+/// 安装地图：下载 zip → 解压到 versions/<版本>/saves/<地图名>（原版即可用）
+#[tauri::command]
+async fn install_world(
+    app_handle: tauri::AppHandle,
+    project_id: String,
+    version_name: String,
+    world_name: String,
+) -> Result<ModInstallResult, String> {
+    let game_dir = get_game_dir(&app_handle).await;
+
+    // 校验目标版本存在（地图只能装进已安装的版本）
+    let version_dir = game_dir.join("versions").join(&version_name);
+    if !version_dir.exists() {
+        return Err(format!("版本 {} 不存在", version_name));
+    }
+
+    let client = modrinth_client()?;
+    let (remote_name, download_url) =
+        resolve_world_file(&app_handle, &client, &project_id, &version_name).await?;
+    dl_log(&format!("地图文件: {} ({})", remote_name, project_id));
+
+    // 先落到临时目录，解压成功再删，避免留下半个 zip
+    let tmp_dir = app_data_dir().join("temp").join("worlds");
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建地图临时目录失败: {}", e))?;
+    let tmp_zip = tmp_dir.join(format!("{}.zip", sanitize_world_dir_name(&project_id)));
+    if tmp_zip.exists() {
+        let _ = fs::remove_file(&tmp_zip);
+    }
+    let download_client = version_download_client(&format!("world:{}", project_id));
+    download_mod_file(
+        &download_client,
+        &download_url,
+        &tmp_zip,
+        None,
+        None,
+        Some(600),
+        Some(&app_handle),
+    )
+    .await
+    .map_err(|e| format!("下载地图失败: {}", e))?;
+
+    let saves_dir = version_dir.join("saves");
+    fs::create_dir_all(&saves_dir).map_err(|e| format!("创建存档目录失败: {}", e))?;
+    let folder = extract_world_zip(&tmp_zip, &saves_dir, &world_name)?;
+    let _ = fs::remove_file(&tmp_zip);
+    dl_log(&format!("地图已解压到 {}/saves/{}", version_name, folder));
+
+    Ok(ModInstallResult {
+        file_name: folder,
         dependencies: Vec::new(),
     })
 }
@@ -10190,10 +10519,11 @@ async fn download_file(
         "downloaded": 0
     }));
 
-    let temp_dir = dest.parent().unwrap_or(Path::new(".")).join(format!(
-        ".lumia_dl_{}",
-        dest.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    // 分块临时目录也放启动器数据目录：versions/<版本> 里不留启动器自己的临时文件
+    let temp_dir = app_data_dir()
+        .join("temp")
+        .join("chunks")
+        .join(format!("{:016x}", path_hash(&dest)));
     fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
 
     let chunk_paths: Vec<PathBuf> = (0..num_chunks)
@@ -10292,6 +10622,14 @@ async fn download_file(
     let _ = window.emit("download-file-progress", json!({ "stage": "下载完成", "progress": 100 }));
 
     Ok(save_path)
+}
+
+/// 路径的稳定哈希：用来给分块下载的临时目录取一个不会撞车的名字
+fn path_hash(p: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    p.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -10776,6 +11114,12 @@ fn main() {
             });
         })
         .setup(|app| {
+            // 下载 / 安装日志统一放启动器数据目录，绝不写进 versions/<版本>
+            let dl_log_path = app_data_dir().join("logs").join("download.log");
+            if let Some(parent) = dl_log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            set_download_log_path(dl_log_path);
             let config = app.state::<AppState>().config.clone();
             let config_path = app.state::<AppState>().config_path.clone();
             tauri::async_runtime::spawn(async move {
@@ -10850,6 +11194,8 @@ fn main() {
             install_resource_pack,
             search_shader_packs,
             install_shader_pack,
+            search_worlds,
+            install_world,
             open_url,
             rename_version,
             delete_version,
@@ -11502,6 +11848,40 @@ mod tests {
             detect_mc_version(&empty_dir, "MyPack", &json, "1.18.2-40.2.0"),
             Some("1.18.2".to_string())
         );
+    }
+
+    #[test]
+    fn extract_world_zip_strips_single_root_and_rejects_traversal() {
+        let root = std::env::temp_dir().join(format!("lumia-world-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let saves = root.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        let zip_path = root.join("world.zip");
+
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::FileOptions::default();
+        zip.add_directory("MyWorld/", opts).unwrap();
+        zip.start_file("MyWorld/level.dat", opts).unwrap();
+        zip.write_all(b"level").unwrap();
+        zip.start_file("MyWorld/region/r.0.0.mca", opts).unwrap();
+        zip.write_all(b"region").unwrap();
+        // 目录穿越的条目必须被丢弃
+        zip.start_file("MyWorld/../evil.txt", opts).unwrap();
+        zip.write_all(b"bad").unwrap();
+        zip.finish().unwrap();
+
+        let folder = extract_world_zip(&zip_path, &saves, "Fallback").unwrap();
+        assert_eq!(folder, "MyWorld");
+        assert!(saves.join("MyWorld/level.dat").is_file());
+        assert!(saves.join("MyWorld/region/r.0.0.mca").is_file());
+        assert!(!root.join("evil.txt").exists());
+
+        // 同名存档已存在 → 追加序号，绝不覆盖玩家已有的世界
+        let folder2 = extract_world_zip(&zip_path, &saves, "Fallback").unwrap();
+        assert_eq!(folder2, "MyWorld (2)");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn write_test_client_jar(path: &Path, version: &str) {

@@ -7,11 +7,13 @@ import ModView from './ModView.vue'
 import ModpackView from './ModpackView.vue'
 import ResourcePackView from './ResourcePackView.vue'
 import ShaderPackView from './ShaderPackView.vue'
+import MapView from './MapView.vue'
 import minecraftRaw from '../assets/icons/minecraft.svg?raw'
 import modRaw from '../assets/icons/mod.svg?raw'
 import modpackRaw from '../assets/icons/modpack.svg?raw'
 import resourcepacksRaw from '../assets/icons/resourcepacks.svg?raw'
 import shaderpackRaw from '../assets/icons/shaderpack.svg?raw'
+import mapRaw from '../assets/icons/map.svg?raw'
 
 const { t } = useI18n()
 
@@ -20,13 +22,14 @@ const modSvg = cleanSvg(modRaw)
 const modpackSvg = cleanSvg(modpackRaw)
 const resourcepacksSvg = cleanSvg(resourcepacksRaw)
 const shaderpackSvg = cleanSvg(shaderpackRaw)
+const mapSvg = cleanSvg(mapRaw)
 
 const emit = defineEmits<{
   (event: 'download-request', version: string): void
   (event: 'install-modpack', path: string): void
 }>()
 
-const activeSection = ref<'game' | 'mod' | 'modpack' | 'resourcePack' | 'shaderPack'>('game')
+const activeSection = ref<'game' | 'mod' | 'modpack' | 'resourcePack' | 'shaderPack' | 'map'>('game')
 
 const activeIndex = computed(() => {
   switch (activeSection.value) {
@@ -34,7 +37,8 @@ const activeIndex = computed(() => {
     case 'mod': return 1
     case 'modpack': return 2
     case 'resourcePack': return 3
-    default: return 4
+    case 'shaderPack': return 4
+    default: return 5
   }
 })
 </script>
@@ -83,6 +87,14 @@ const activeIndex = computed(() => {
         <span class="section-icon" v-html="shaderpackSvg"></span>
         <span class="section-label">{{ t('download.sectionShaderPack') }}</span>
       </button>
+      <button
+        class="section-item"
+        :class="{ active: activeSection === 'map' }"
+        @click="activeSection = 'map'"
+      >
+        <span class="section-icon" v-html="mapSvg"></span>
+        <span class="section-label">{{ t('download.sectionMap') }}</span>
+      </button>
     </aside>
 
     <div v-if="activeSection === 'game'" class="mod-section">
@@ -97,8 +109,11 @@ const activeIndex = computed(() => {
     <div v-else-if="activeSection === 'resourcePack'" class="mod-section">
       <ResourcePackView />
     </div>
-    <div v-else class="mod-section">
+    <div v-else-if="activeSection === 'shaderPack'" class="mod-section">
       <ShaderPackView />
+    </div>
+    <div v-else class="mod-section">
+      <MapView />
     </div>
   </div>
 </template>

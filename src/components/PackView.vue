@@ -8,20 +8,25 @@ import {
   getLocalVersions,
   searchResourcePacks,
   searchShaderPacks,
+  searchWorlds,
   installResourcePack,
   installShaderPack,
+  installWorld,
   type ModSearchItem,
+  type ModInstallResult,
   type LocalVersionInfo,
 } from '../utils/tauri.ts'
 
 const props = defineProps<{
-  kind: 'resourcepack' | 'shaderpack'
+  kind: 'resourcepack' | 'shaderpack' | 'world'
 }>()
 
 const { t } = useI18n()
 
-// 资源包 / 光影包共用同一套页面，只切换文案、搜索与安装接口
-const prefix = computed(() => (props.kind === 'resourcepack' ? 'resourcePack' : 'shaderPack'))
+// 资源包 / 光影包 / 地图共用同一套页面，只切换文案、搜索与安装接口
+const prefix = computed(() =>
+  props.kind === 'resourcepack' ? 'resourcePack' : props.kind === 'shaderpack' ? 'shaderPack' : 'map',
+)
 const isShader = computed(() => props.kind === 'shaderpack')
 
 // ============ 筛选 ============
@@ -64,19 +69,29 @@ async function runSearch(resetPage = true) {
   searchError.value = ''
   hasMore.value = false
   try {
-    const list = props.kind === 'resourcepack'
-      ? await searchResourcePacks({
-          query: keyword.value.trim(),
-          mcVersion: versionFilter.value,
-          offset: (page.value - 1) * PAGE_SIZE,
-          limit: PAGE_SIZE,
-        })
-      : await searchShaderPacks({
-          query: keyword.value.trim(),
-          mcVersion: versionFilter.value,
-          offset: (page.value - 1) * PAGE_SIZE,
-          limit: PAGE_SIZE,
-        })
+    let list: ModSearchItem[]
+    if (props.kind === 'resourcepack') {
+      list = await searchResourcePacks({
+        query: keyword.value.trim(),
+        mcVersion: versionFilter.value,
+        offset: (page.value - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      })
+    } else if (props.kind === 'shaderpack') {
+      list = await searchShaderPacks({
+        query: keyword.value.trim(),
+        mcVersion: versionFilter.value,
+        offset: (page.value - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      })
+    } else {
+      list = await searchWorlds({
+        query: keyword.value.trim(),
+        mcVersion: versionFilter.value,
+        offset: (page.value - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      })
+    }
     packs.value = list
     hasMore.value = list.length >= PAGE_SIZE
   } catch (err) {
@@ -140,9 +155,15 @@ async function confirmInstall(versionName: string) {
   showInstallPopup.value = false
   startDownloadActivity(t('modView.downloading'))
   try {
-    const result = props.kind === 'resourcepack'
-      ? await installResourcePack(installTarget.value.id, versionName)
-      : await installShaderPack(installTarget.value.id, versionName)
+    let result: ModInstallResult
+    if (props.kind === 'resourcepack') {
+      result = await installResourcePack(installTarget.value.id, versionName)
+    } else if (props.kind === 'shaderpack') {
+      result = await installShaderPack(installTarget.value.id, versionName)
+    } else {
+      // 地图：装进所选版本的 saves 目录，返回实际创建的世界文件夹名
+      result = await installWorld(installTarget.value.id, versionName, installTarget.value.name)
+    }
     installedIds.value.push(installTarget.value.id)
     showInstallPopup.value = false
     if (result.dependencies.length > 0) {

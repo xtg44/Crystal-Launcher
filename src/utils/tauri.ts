@@ -448,6 +448,26 @@ export async function installShaderPack(projectId: string, versionName: string):
   return await invoke('install_shader_pack', { projectId, versionName })
 }
 
+// ============ 地图（CurseForge Worlds） ============
+export async function searchWorlds(params: {
+  query: string
+  mcVersion: string
+  offset: number
+  limit: number
+}): Promise<ModSearchItem[]> {
+  return await invoke('search_worlds', {
+    query: params.query,
+    mcVersion: params.mcVersion,
+    offset: params.offset,
+    limit: params.limit,
+  })
+}
+
+/** 下载地图并解压到指定版本的 saves 目录；fileName 为实际创建的世界文件夹名 */
+export async function installWorld(projectId: string, versionName: string, worldName: string): Promise<ModInstallResult> {
+  return await invoke('install_world', { projectId, versionName, worldName })
+}
+
 export async function openUrl(url: string): Promise<void> {
   await invoke('open_url', { url })
 }
