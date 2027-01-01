@@ -40,9 +40,9 @@ const autoUpdate = ref(true)
 const SIDEBAR_KEYS = ['home', 'version', 'download', 'terracotta', 'music', 'ai', 'pluginCenter', 'settings'] as const
 const sidebarVisible = ref<Record<string, boolean>>({})
 const javaArgs = ref('')
-const selectedTheme = ref('#D4DEE3')
-const selectedHeaderColor = ref('#9FCBE7')
-const headerFollowTheme = ref(true)
+const selectedTheme = ref('#FFFFFF')
+const selectedHeaderColor = ref('#698FC2')
+const headerFollowTheme = ref(false)
 
 // ===== Minecraft 皮肤 =====
 const msUuid = ref('')
@@ -175,6 +175,7 @@ let devClickTimer: ReturnType<typeof setTimeout> | null = null
 
 // 浅色系 + 水晶蓝：避免大面积深色，让整体观感更轻
 const themes = [
+  '#FFFFFF', // 纯白
   '#D4DEE3', // 雾蓝
   '#C9E8DD', // 薄荷
   '#D8D5F0', // 淡紫
@@ -207,13 +208,12 @@ async function loadConfig() {
     const tc = (config.theme_color as string) || ''
     if (tc && !tc.startsWith('#')) {
       customBackground.value = tc
-    } else if (tc && tc !== '#ffffff' && tc !== '#EEF7FD' && tc !== '#D6EDFA' && tc !== '#B7DBF0' && tc !== '#C9DCE7') {
+    } else if (tc && tc !== '#D4DEE3' && tc !== '#EEF7FD' && tc !== '#D6EDFA' && tc !== '#B7DBF0' && tc !== '#C9DCE7') {
       selectedTheme.value = tc
     } else if (tc) {
-      selectedTheme.value = '#D4DEE3'
+      selectedTheme.value = '#FFFFFF'
     }
     const hc = (config.header_color as string) || ''
-    headerFollowTheme.value = !hc
     if (hc) selectedHeaderColor.value = hc
   } catch (err) {
     console.error('加载配置失败:', err)
@@ -397,7 +397,7 @@ const onBodyColorPicked = (color: string) => {
 }
 
 const resetThemeColor = async () => {
-  await applyThemeColor('#D4DEE3')
+  await applyThemeColor('#FFFFFF')
 }
 
 const onHeaderColorPicked = (color: string) => {

@@ -74,9 +74,11 @@ const currentPluginId = ref('')
 const labExpanded = ref(false)
 const pluginRegistry = ref<PluginInfo[]>([])
 const sidebarVisible = ref<Record<string, boolean>>({})
-const themeColor = ref('#D4DEE3')
+const themeColor = ref('#FFFFFF')
 /** 标题栏自定义颜色；null = 跟随主题 */
-const headerColor = ref<string | null>(localStorage.getItem('lumia-header-color') || null)
+/** 标题栏默认蓝色；用户在设置里选「跟随主体」时存空串，此处不再套用默认值 */
+const savedHeaderColor = localStorage.getItem('lumia-header-color')
+const headerColor = ref<string | null>(savedHeaderColor === null ? '#698FC2' : savedHeaderColor)
 const bgBlur = ref(Number(localStorage.getItem('lumia-bg-blur')) || 0)
 
 // ===== 动态背景（图片 / GIF / 视频）=====
@@ -344,16 +346,16 @@ function handleTouchBarAction(action: string) {
 
 onMounted(() => {
   const savedTheme = localStorage.getItem('lumia-theme')
-  // 旧的近白色/纯白默认值迁移到更有存在感的水晶蓝；用户自己选的颜色保留
-  const oldLightDefaults = new Set(['', '#ffffff', '#EEF7FD', '#D6EDFA', '#B7DBF0', '#C9DCE7'])
+  // 旧的雾蓝默认值迁移到纯白主体；用户自己选的颜色保留
+  const oldLightDefaults = new Set(['', '#D4DEE3', '#EEF7FD', '#D6EDFA', '#B7DBF0', '#C9DCE7'])
   if (savedTheme && !oldLightDefaults.has(savedTheme)) {
     themeColor.value = savedTheme
   } else {
-    themeColor.value = '#D4DEE3'
-    localStorage.setItem('lumia-theme', '#D4DEE3')
+    themeColor.value = '#FFFFFF'
+    localStorage.setItem('lumia-theme', '#FFFFFF')
     getConfig().then((config) => {
       if (!config.theme_color || oldLightDefaults.has(config.theme_color)) {
-        config.theme_color = '#D4DEE3'
+        config.theme_color = '#FFFFFF'
         saveConfig(config).catch(() => {})
       }
     }).catch(() => {})
