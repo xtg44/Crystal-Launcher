@@ -19,18 +19,16 @@ const step = ref<'inspecting' | 'info' | 'error'>('inspecting')
 const info = ref<ModpackInfo | null>(null)
 const error = ref('')
 
-// ===== 同名版本检测 =====
+// ===== 版本名 =====
 const localVersions = ref<string[]>([])
+/** 自定义版本名（留空 = 使用整合包名，后端会自动处理重名） */
 const customName = ref('')
 
+// 整合包会安装到独立的版本目录（默认用整合包名），不再占用 MC 版本号目录，
+// 因此这里只提示「同名已存在」，不做拦截：后端遇到同名会追加序号或复用同一个整合包目录。
 const hasCollision = computed(() =>
-  !!info.value && localVersions.value.includes(info.value.mcVersion)
+  !!info.value && localVersions.value.includes(info.value.name)
 )
-
-const customNameInvalid = computed(() => {
-  const name = customName.value.trim()
-  return !name || localVersions.value.includes(name)
-})
 
 async function loadLocalVersions() {
   try {
@@ -66,10 +64,6 @@ async function inspect() {
   try {
     info.value = await inspectModpack(props.packPath)
     await loadLocalVersions()
-    // 同名冲突时默认建议：整合包名作为新版本名
-    if (hasCollision.value && info.value) {
-      customName.value = info.value.name
-    }
     step.value = 'info'
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -79,15 +73,11 @@ async function inspect() {
 
 function requestInstall() {
   if (!info.value) return
-  if (hasCollision.value && customNameInvalid.value) {
-    error.value = t('modpack.collisionAlert')
-    return
-  }
   emit('install-request', {
     path: props.packPath,
     name: info.value.name,
     mcVersion: info.value.mcVersion,
-    customVersionName: hasCollision.value ? customName.value.trim() : '',
+    customVersionName: customName.value.trim(),
   })
   emit('close')
 }
@@ -128,7 +118,13 @@ function finish() {
             </div>
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowName') }}</span>
-              <span class="info-value">{{ info.name }}</span>
+              <input
+                v-model="customName"
+                type="text"
+                class="collision-input"
+                :placeholder="info.name"
+                :title="t('modpack.collisionPlaceholder')"
+              />
             </div>
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowMc') }}</span>
@@ -143,16 +139,9 @@ function finish() {
               <span class="info-value">{{ info.fileCount }}</span>
             </div>
 
-            <!-- 同名版本冲突：必须填写不重复的版本名 -->
+            <!-- 同名提示：不拦截安装，后端会自动加序号或复用同一个整合包目录 -->
             <div v-if="hasCollision" class="collision-box">
-              <div class="collision-warning">{{ t('modpack.collisionWarning', { v: info.mcVersion }) }}</div>
-              <input
-                type="text"
-                v-model="customName"
-                class="collision-input"
-                :placeholder="t('modpack.collisionPlaceholder')"
-              />
-              <div v-if="customNameInvalid" class="collision-error">{{ t('modpack.collisionError') }}</div>
+              <div class="collision-warning">{{ t('modpack.collisionWarning', { v: info.name }) }}</div>
             </div>
 
             <div class="info-hint">{{ t('modpack.hint') }}</div>
@@ -161,7 +150,7 @@ function finish() {
 
         <div v-if="step === 'info'" class="modal-footer">
           <button class="action-btn secondary" @click="finish">{{ t('modpack.cancel') }}</button>
-          <button class="action-btn primary" @click="requestInstall" :disabled="hasCollision && customNameInvalid">{{ t('modpack.startInstall') }}</button>
+          <button class="action-btn primary" @click="requestInstall">{{ t('modpack.startInstall') }}</button>
         </div>
       </div>
     </div>

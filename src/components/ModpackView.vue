@@ -152,7 +152,7 @@ async function installVersion(v: ModVersion) {
   installingId.value = v.id
   versionError.value = ''
   showVersions.value = false
-  startDownloadActivity(t('modpackView.downloading'))
+  startDownloadActivity(versionTarget.value.name || t('modpackView.downloading'))
   try {
     const path = await downloadModpackFile(
       versionTarget.value.id,

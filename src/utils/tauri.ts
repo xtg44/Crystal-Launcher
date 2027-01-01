@@ -38,6 +38,8 @@ export interface DownloadProgressPayload {
   progress: number
   downloaded?: number
   total?: number
+  /** 整合包安装时的阶段标记：pack = 正在下载/解压整合包文件（游戏本体阶段不带此字段） */
+  phase?: string
 }
 
 export async function downloadGame(config: {

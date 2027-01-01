@@ -81,6 +81,10 @@ pub struct DownloadConfig {
     pub loader: String,
     pub loader_version: String,
     pub install_fabric_api: bool,
+    /// 版本目录名（为空则用原版版本号）。整合包安装时传整合包自己的名字，
+    /// 否则同版本号的整合包与原版会共用一个目录互相覆盖。
+    #[serde(default)]
+    pub dir_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1095,8 +1099,16 @@ async fn download_game(
     let game_dir = get_game_dir(&app_handle).await;
     dl_log(&format!("游戏目录: {:?}", game_dir));
     
-    // 版本目录统一用原版版本名（加载器直接注入到原版 json，不创建独立目录）
-    let (version_dir_name, final_version) = (version.clone(), version.clone());
+    // 版本目录统一用原版版本名（加载器直接注入到原版 json，不创建独立目录）。
+    // 整合包安装会传入自己的目录名，避免与原版同版本号共享目录而互相覆盖。
+    let version_dir_name = config
+        .dir_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&version)
+        .to_string();
+    let final_version = version.clone();
     
     let versions_dir = game_dir.join("versions").join(&version_dir_name);
     let _ = window.emit("download-progress", json!({ "stage": "创建版本目录", "progress": 0 }));
@@ -1263,6 +1275,11 @@ async fn download_game(
     // 否则会留下只继承原版的伪 profile，导致启动时回退到原版。
     let loader_uses_installer_profile = loader == "forge" || loader == "neoforge";
     let mut version_json_to_save = version_json.clone();
+    // 整合包安装时目录名不等于原版版本号，json 的 id 必须与目录/文件名保持一致，
+    // 否则启动与版本列表会读到错误的版本标识。
+    if version_dir_name != version {
+        version_json_to_save["id"] = serde_json::json!(version_dir_name);
+    }
     if loader != "none" && !loader_uses_installer_profile {
         // 注入模式：不设 inheritsFrom（版本目录就是原版目录），加载器内容直接写入
         // modify_version_json_for_fabric 会补充 mainClass / libraries / arguments
@@ -2066,8 +2083,13 @@ async fn download_segmented(
         return SegmentOutcome::Failed;
     }
 
-    if progress_range.is_some() {
-        let _ = window.emit("download-progress", json!({ "stage": "正在合并文件...", "progress": 99 }));
+    // 合并阶段只把进度推到本文件区间的末端（例如客户端 jar 的 19%），
+    // 之前固定写 99 会让进度条先冲到 99% 再退回依赖库阶段的 20%，看起来就是「进度往回走」。
+    if let Some((_, p_end)) = progress_range {
+        let _ = window.emit("download-progress", json!({
+            "stage": "正在合并文件...",
+            "progress": p_end.round() as u64
+        }));
     }
 
     // 合并分段，同时算整文件 SHA-1，避免合并完再读一遍磁盘
@@ -6414,6 +6436,7 @@ fn extract_zip_dir(
 }
 
 /// 整合包内单个待下载文件
+#[derive(Clone)]
 struct PackDownloadTask {
     label: String,
     dest: PathBuf,
@@ -6422,12 +6445,16 @@ struct PackDownloadTask {
     size: Option<u64>,
 }
 
-/// 并发下载整合包内的模组文件（默认 6 路）。
+/// 并发下载整合包内的模组文件。
+/// progress_from/progress_to 指定本次下载在整体进度里的区间（整合包安装时游戏本体只占前 85%）。
 /// 单个文件失败不会中断整个安装；返回失败列表，由调用方决定提示/重试。
 async fn download_pack_tasks(
     client: &reqwest::Client,
     window: &Window,
-    tasks: Vec<PackDownloadTask>,
+    tasks: &[PackDownloadTask],
+    concurrency: usize,
+    progress_from: f64,
+    progress_to: f64,
 ) -> Vec<(String, String)> {
     let total = tasks.len();
     if total == 0 {
@@ -6437,10 +6464,11 @@ async fn download_pack_tasks(
     let failures: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let _ = window.emit("download-progress", json!({
         "stage": format!("下载整合包文件 (0/{})", total),
-        "progress": 90
+        "progress": progress_from.round() as u64,
+        "phase": "pack"
     }));
 
-    let stream = futures_util::stream::iter(tasks.into_iter().map(|task| {
+    let stream = futures_util::stream::iter(tasks.iter().cloned().map(|task| {
         let client = client.clone();
         let window = window.clone();
         let done = done.clone();
@@ -6459,14 +6487,17 @@ async fn download_pack_tasks(
             if let Err(e) = result {
                 failures.lock().await.push((task.label, e));
             }
+            let pct = (progress_from + (finished as f64 / total as f64) * (progress_to - progress_from))
+                .round() as u64;
             let _ = window.emit("download-progress", json!({
                 "stage": format!("下载整合包文件 ({}/{})", finished, total),
-                "progress": 90 + ((finished as f64 / total as f64) * 9.0).round() as u64
+                "progress": pct,
+                "phase": "pack"
             }));
         }
     }));
 
-    stream.buffer_unordered(16).collect::<Vec<_>>().await;
+    stream.buffer_unordered(concurrency.max(1)).collect::<Vec<_>>().await;
     let result = failures.lock().await.clone();
     result
 }
@@ -6568,6 +6599,81 @@ async fn download_modpack_file(
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// 把整合包名/自定义名整理成合法的版本目录名（去掉各平台的非法字符）
+fn sanitize_version_dir_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.').trim().to_string();
+    if trimmed.is_empty() {
+        "整合包".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// 决定这次安装落到哪个版本目录：
+/// 同一个整合包重复导入时复用原目录（只补缺失文件）；名字被别的版本占用时追加 -2、-3 序号，
+/// 绝不复用原版同版本号的目录，避免互相覆盖。
+fn resolve_modpack_version_dir(versions_root: &Path, base: &str, pack_key: &str) -> String {
+    if let Ok(content) = fs::read_to_string(versions_root.join(base).join(".crystal-pack")) {
+        if content.trim() == pack_key {
+            return base.to_string();
+        }
+    }
+    if !versions_root.join(base).exists() {
+        return base.to_string();
+    }
+    let mut idx = 2;
+    loop {
+        let candidate = format!("{}-{}", base, idx);
+        if !versions_root.join(&candidate).exists() {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+/// 下载整合包文件：先按较高并发跑一轮，失败的文件再以低并发补一次。
+/// 高并发下 CDN 容易限速/截断单文件，二次重试能补回大部分缺失模组。
+async fn download_pack_tasks_with_retry(
+    client: &reqwest::Client,
+    window: &Window,
+    tasks: &[PackDownloadTask],
+    progress_from: f64,
+    progress_to: f64,
+) -> Vec<(String, String)> {
+    let first_mid = progress_from + (progress_to - progress_from) * 0.7;
+    let failures = download_pack_tasks(client, window, tasks, 16, progress_from, first_mid).await;
+    if failures.is_empty() {
+        return failures;
+    }
+    let retry: Vec<PackDownloadTask> = {
+        let failed: std::collections::HashSet<&str> =
+            failures.iter().map(|(label, _)| label.as_str()).collect();
+        tasks
+            .iter()
+            .filter(|t| failed.contains(t.label.as_str()))
+            .cloned()
+            .collect()
+    };
+    if retry.is_empty() {
+        return failures;
+    }
+    dl_log(&format!(
+        "整合包有 {} 个文件首轮下载失败，低并发重试: {:?}",
+        retry.len(),
+        retry.iter().map(|t| t.label.clone()).collect::<Vec<_>>()
+    ));
+    sleep(Duration::from_millis(800)).await;
+    download_pack_tasks(client, window, &retry, 4, first_mid, progress_to).await
+}
+
 /// 安装整合包：安装游戏版本+加载器 → 下载模组文件 → 解压覆盖文件
 #[tauri::command]
 async fn install_modpack(
@@ -6585,6 +6691,26 @@ async fn install_modpack(
 
     let client = modrinth_client()?;
     let download_client = version_download_client(&info.mc_version);
+
+    // 版本目录名：优先用户填写的自定义名，否则用整合包名。
+    // 不再落到 versions/<MC 版本号>，这样同版本号的原版/其它整合包不会被覆盖。
+    let versions_root = game_dir.join("versions");
+    let preferred = {
+        let custom = custom_version_name.trim();
+        if custom.is_empty() {
+            info.name.clone()
+        } else {
+            custom.to_string()
+        }
+    };
+    let preferred = sanitize_version_dir_name(&preferred);
+    // 用「包名 + MC 版本 + 加载器」标识同一个整合包：重复导入时复用目录补齐缺失文件
+    let pack_key = format!("{}|{}|{}", info.name, info.mc_version, info.loader);
+    let target_name = resolve_modpack_version_dir(&versions_root, &preferred, &pack_key);
+    dl_log(&format!(
+        "整合包 {} 将安装到版本目录: {}",
+        info.name, target_name
+    ));
 
     // 1. 安装游戏版本 + 加载器（复用 download_game，包含进度事件）
     let loader_version = if info.loader.is_empty() {
@@ -6605,12 +6731,15 @@ async fn install_modpack(
             loader: if info.loader.is_empty() { "none".to_string() } else { info.loader.clone() },
             loader_version,
             install_fabric_api: false,
+            dir_name: Some(target_name.clone()),
         },
     )
     .await
     .map_err(|e| format!("安装游戏版本失败: {}", e))?;
 
-    let version_dir = game_dir.join("versions").join(&info.mc_version);
+    let version_dir = game_dir.join("versions").join(&target_name);
+    // 标记这个版本目录属于哪个整合包（重复导入时据此复用，不再新建 -2）
+    let _ = fs::write(version_dir.join(".crystal-pack"), &pack_key);
 
     // 2. 下载模组文件
     let mut archive = open_pack_archive(&path)?;
@@ -6654,10 +6783,10 @@ async fn install_modpack(
                 size,
             });
         }
-        let mut failures = download_pack_tasks(&download_client, &window, tasks).await;
+        let mut failures = download_pack_tasks_with_retry(&download_client, &window, &tasks, 85.0, 97.0).await;
         failures.append(&mut failed_labels);
         // 3. 解压 overrides
-        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 99 }));
+        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 98, "phase": "pack" }));
         extract_zip_dir(&mut archive, "overrides", &version_dir)?;
         if !failures.is_empty() {
             let names: Vec<String> = failures
@@ -6738,11 +6867,11 @@ async fn install_modpack(
                 size,
             });
         }
-        let mut failures = download_pack_tasks(&download_client, &window, tasks).await;
+        let mut failures = download_pack_tasks_with_retry(&download_client, &window, &tasks, 85.0, 97.0).await;
         failures.append(&mut failed_labels);
         // 3. 解压 overrides（manifest.json 可指定目录名，默认 overrides）
         let override_dir = j["overrides"].as_str().unwrap_or("overrides");
-        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 99 }));
+        let _ = window.emit("download-progress", json!({ "stage": "解压整合包覆盖文件", "progress": 98, "phase": "pack" }));
         extract_zip_dir(&mut archive, override_dir, &version_dir)?;
         if !failures.is_empty() {
             let names: Vec<String> = failures
@@ -6758,18 +6887,11 @@ async fn install_modpack(
         }
     }
 
-    // 4. 同名冲突处理：用户指定了自定义版本名时，安装完成后把版本目录改名
-    // （rename_version 会校验目标名不存在，含 json/jar/id/inheritsFrom 同步更新）
-    let custom = custom_version_name.trim();
-    if !custom.is_empty() && custom != info.mc_version {
-        dl_log(&format!("整合包安装到自定义版本名: {} → {}", info.mc_version, custom));
-        rename_version(app_handle.clone(), info.mc_version.clone(), custom.to_string()).await?;
-    }
-
-    let _ = window.emit("download-progress", json!({ "stage": "整合包安装完成", "progress": 100 }));
-    let final_name = if custom.is_empty() { info.mc_version.clone() } else { custom.to_string() };
-    dl_log(&format!("整合包 {} 安装完成（版本名 {}）", info.name, final_name));
-    Ok(final_name)
+    // 4. 版本目录名在安装前就已确定（整合包名或自定义名），这里不再事后改名，
+    // 避免与原版同版本号目录冲突、或在改名失败时留下半成品目录。
+    let _ = window.emit("download-progress", json!({ "stage": "整合包安装完成", "progress": 100, "phase": "pack" }));
+    dl_log(&format!("整合包 {} 安装完成（版本名 {}）", info.name, target_name));
+    Ok(target_name)
 }
 
 // ========== 3.14 整合包导出（Modrinth .mrpack） ==========
@@ -6812,7 +6934,7 @@ const EXPORT_EXCLUDED_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-const EXPORT_EXCLUDED_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "usercache.json"];
+const EXPORT_EXCLUDED_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "usercache.json", ".crystal-pack"];
 
 fn is_excluded_export_entry(name: &str, is_top_level: bool, version_name: &str) -> bool {
     if EXPORT_EXCLUDED_DIRS.contains(&name) || EXPORT_EXCLUDED_FILES.contains(&name) {
@@ -12355,5 +12477,41 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // ===== 整合包安装：版本目录不复用原版版本号，避免互相覆盖 =====
 
+    #[test]
+    fn modpack_version_dir_name_is_sanitized() {
+        // 路径分隔符会被替换，避免整合包名把版本装到别的目录
+        assert_eq!(sanitize_version_dir_name("红石/生电:优化"), "红石_生电_优化");
+        assert_eq!(sanitize_version_dir_name("  空白名  "), "空白名");
+        // 空名/全非法字符都有兜底，不会出现 versions/ 下的空目录名
+        assert_eq!(sanitize_version_dir_name("   "), "整合包");
+    }
+
+    #[test]
+    fn modpack_version_dir_avoids_overwrite() {
+        let root = std::env::temp_dir().join(format!("crystal-packdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // 原版 1.21 已存在：整合包不能落到这个目录里
+        fs::create_dir_all(root.join("1.21")).unwrap();
+        let target = resolve_modpack_version_dir(&root, "1.21", "pack-a|1.21|fabric");
+        assert_eq!(target, "1.21-2", "同名版本目录必须加序号，不能覆盖原版");
+
+        // 同一个整合包重复导入：复用原目录，只补缺失文件
+        fs::create_dir_all(root.join("红石包")).unwrap();
+        fs::write(root.join("红石包").join(".crystal-pack"), "红石包|1.21|fabric").unwrap();
+        assert_eq!(
+            resolve_modpack_version_dir(&root, "红石包", "红石包|1.21|fabric"),
+            "红石包"
+        );
+        // 名字相同但不是同一个整合包：继续加序号
+        assert_eq!(
+            resolve_modpack_version_dir(&root, "红石包", "别的包|1.21|fabric"),
+            "红石包-2"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

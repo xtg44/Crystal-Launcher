@@ -373,19 +373,29 @@ function updateTaskProgress(taskId: string, payload: DownloadProgressPayload) {
   const stage = payload.stage ?? ''
   const now = Date.now()
 
+  // 整合包安装 = 游戏本体 + 整合包文件两段：游戏本体阶段（无 phase）只占前 85%，
+  // 整合包文件阶段（phase=pack）直接使用后端值。否则进度会先冲到 100% 再退回 90%，
+  // 也就是用户看到的「进度条往回走」。
+  const mappedProgress = task.kind === 'modpack' && payload.phase !== 'pack'
+    ? Math.min(85, Math.round(progress * 0.85))
+    : progress
+
   // 后端在下载大文件（客户端 jar）时携带真实字节数
   if (typeof payload.total === 'number' && payload.total > 0) {
     task.totalSize = payload.total
     task.downloaded = payload.downloaded ?? task.downloaded
   }
 
-  const progressDelta = progress - task.lastProgress
   const timeDelta = now - task.lastUpdateTime
   const downloadedDelta = task.downloaded - task.lastDownloaded
 
-  task.progress = Math.min(progress, 100)
+  // 进度只升不降：事件乱序或阶段回退都不会让进度条倒退
+  const effectiveProgress = Math.min(100, Math.max(mappedProgress, task.progress))
+  const progressDelta = effectiveProgress - task.lastProgress
+
+  task.progress = effectiveProgress
   task.stage = stage
-  task.lastProgress = progress
+  task.lastProgress = effectiveProgress
   task.lastUpdateTime = now
 
   // 暂停时仅更新进度，不计算速度
@@ -427,8 +437,10 @@ function updateTaskProgress(taskId: string, payload: DownloadProgressPayload) {
 
   task.lastDownloaded = task.downloaded
 
-  // 后端发出 100% 完成事件时，立即标记完成（不用等 invoke 返回）
-  if (task.progress >= 100 && task.status === 'downloading') {
+  // 后端发出 100% 完成事件时，立即标记完成（不用等 invoke 返回）。
+  // 整合包例外：它的完成以 install_modpack 返回为准（后面还要解压覆盖文件），
+  // 否则会出现一个「很快就结束、看起来没用」的任务。
+  if (task.progress >= 100 && task.status === 'downloading' && task.kind !== 'modpack') {
     task.status = 'completed'
     task.stage = t('downloadDetail.completed')
     task.speed = '0 MB/s'
@@ -649,7 +661,7 @@ defineExpose({
           }">
             <div class="task-header">
               <div class="task-info">
-                <span class="task-name">{{ task.kind === 'launch' ? $t('downloadDetail.launchTaskName', { v: task.version }) : (task.kind === 'mod' ? task.displayName : task.version) }}</span>
+                <span class="task-name">{{ task.kind === 'launch' ? $t('downloadDetail.launchTaskName', { v: task.version }) : (task.kind === 'mod' || task.kind === 'modpack' ? task.displayName : task.version) }}</span>
                 <span class="task-stage">{{ task.stage }}</span>
               </div>
               <span class="task-status" :class="task.status">{{ statusText(task) }}</span>
