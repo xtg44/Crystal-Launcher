@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, saveCslLocalSkin, uploadMinecraftSkin, clearOfflineSkin, resetMinecraftSkin } from '../utils/tauri.ts'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { getConfig, saveConfig, getJavaPaths, getAppVersion, listAiModels, importBackgroundMedia, removeBackgroundImage, downloadFile, listenDownloadFileProgress, saveOfflineSkin, saveCslLocalSkin, uploadMinecraftSkin, clearOfflineSkin, resetMinecraftSkin, getCrystalAccount, crystalLogin, crystalLogout, setCloudSync, syncPlaytimeNow, openUrl } from '../utils/tauri.ts'
+import type { CrystalAccount } from '../utils/tauri.ts'
 import { useI18n } from 'vue-i18n'
 import { resolveLocale, applyLocale } from '../i18n/index.ts'
 import { toast } from '../utils/toast.ts'
@@ -526,10 +527,122 @@ const removeCustomBackground = async () => {
   emit('theme-change', '#ffffff')
 }
 
+// ===== Crystal 账号与游玩数据云同步 =====
+const account = ref<CrystalAccount | null>(null)
+const accountEmail = ref('')
+const accountPassword = ref('')
+const accountBusy = ref(false)
+const accountError = ref('')
+const cloudSyncBusy = ref(false)
+/** 断网时登录与同步都不可用 */
+const netOnline = ref(navigator.onLine !== false)
+
+function onNetChange() {
+  netOnline.value = navigator.onLine !== false
+  if (!netOnline.value) accountError.value = t('settings.accountOffline')
+}
+
+async function loadAccount() {
+  try {
+    account.value = await getCrystalAccount()
+  } catch (err) {
+    console.error('读取 Crystal 账号失败:', err)
+  }
+}
+
+async function loginAccount() {
+  if (accountBusy.value) return
+  accountError.value = ''
+  if (!netOnline.value) {
+    accountError.value = t('settings.accountOffline')
+    return
+  }
+  if (!accountEmail.value.trim() || !accountPassword.value) {
+    accountError.value = t('settings.accountEmpty')
+    return
+  }
+  accountBusy.value = true
+  try {
+    account.value = await crystalLogin(accountEmail.value.trim(), accountPassword.value)
+    accountPassword.value = ''
+    toast(t('settings.accountLoginDone', { name: account.value.username }), 'success')
+    // 登录前就开着同步偏好的话，登录成功后立刻补推一次
+    if (account.value.cloudSync) {
+      try {
+        await syncPlaytimeNow()
+      } catch {
+        /* 网络问题：开关保持开启，用户可再点「立即同步」 */
+      }
+    }
+  } catch (err) {
+    accountError.value = String(err)
+  } finally {
+    accountBusy.value = false
+  }
+}
+
+async function logoutAccount() {
+  if (accountBusy.value) return
+  accountBusy.value = true
+  try {
+    await crystalLogout()
+    account.value = null
+    accountError.value = ''
+    toast(t('settings.accountLoggedOut'), 'success')
+  } catch (err) {
+    toast(String(err), 'error')
+  } finally {
+    accountBusy.value = false
+  }
+}
+
+async function toggleCloudSync(e: Event) {
+  const el = e.target as HTMLInputElement
+  const want = el.checked
+  if (!account.value) return
+  cloudSyncBusy.value = true
+  try {
+    await setCloudSync(want)
+    account.value = { ...account.value, cloudSync: want }
+    if (want) toast(t('settings.cloudSyncOn'), 'success')
+  } catch (err) {
+    // 开关本身已经写进配置了（开启时同步失败不该回滚），错误照实提示
+    account.value = { ...account.value, cloudSync: want }
+    toast(String(err), 'error')
+  } finally {
+    cloudSyncBusy.value = false
+  }
+}
+
+async function syncNow() {
+  if (cloudSyncBusy.value) return
+  cloudSyncBusy.value = true
+  try {
+    const r = await syncPlaytimeNow()
+    toast(t('settings.cloudSyncDone', { n: r.versions }), 'success')
+  } catch (err) {
+    toast(String(err), 'error')
+  } finally {
+    cloudSyncBusy.value = false
+  }
+}
+
+function openSiteRegister() {
+  openUrl('https://crystallauncher.cn/')
+}
+
 onMounted(() => {
   loadConfig()
   loadJavaPaths()
   loadVersion()
+  loadAccount()
+  window.addEventListener('online', onNetChange)
+  window.addEventListener('offline', onNetChange)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('online', onNetChange)
+  window.removeEventListener('offline', onNetChange)
 })
 
 // 下载器方法
@@ -867,6 +980,76 @@ function handleVersionClick(e: MouseEvent) {
     </div>
 
     <div class="settings-section">
+      <div class="section-title">{{ t('settings.crystalAccount') }}</div>
+
+      <!-- 未登录：邮箱 + 密码，直接复用官网账号 -->
+      <div v-if="!account" class="setting-card">
+        <div class="setting-hint account-intro">{{ t('settings.accountIntro') }}</div>
+        <div class="setting-row">
+          <input
+            class="setting-input"
+            type="email"
+            v-model="accountEmail"
+            :placeholder="t('settings.accountEmail')"
+            autocomplete="username"
+            spellcheck="false"
+          />
+        </div>
+        <div class="setting-row" style="margin-top: 8px">
+          <input
+            class="setting-input"
+            type="password"
+            v-model="accountPassword"
+            :placeholder="t('settings.accountPassword')"
+            autocomplete="current-password"
+            @keyup.enter="loginAccount"
+          />
+        </div>
+        <div v-if="!netOnline" class="setting-hint account-offline">{{ t('settings.accountOffline') }}</div>
+        <div v-if="accountError" class="skin-error">{{ accountError }}</div>
+        <div class="setting-row account-actions">
+          <button class="link-btn" @click="openSiteRegister">{{ t('settings.accountRegisterHint') }}</button>
+          <button class="browse-btn" :disabled="accountBusy || !netOnline" @click="loginAccount">
+            {{ accountBusy ? t('settings.accountLoggingIn') : t('settings.accountLogin') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 已登录 -->
+      <div v-else class="setting-card">
+        <div class="account-row">
+          <div class="account-id">
+            <div class="account-name">{{ account.username }}</div>
+            <div class="account-email">{{ account.email }}</div>
+          </div>
+          <button class="browse-btn" :disabled="accountBusy" @click="logoutAccount">
+            {{ t('settings.accountLogout') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 云同步：未登录时不可用 -->
+      <div class="setting-card">
+        <label class="toggle-switch full" :class="{ locked: !account }">
+          <input
+            type="checkbox"
+            :checked="account?.cloudSync === true"
+            :disabled="!account || cloudSyncBusy"
+            @change="toggleCloudSync"
+          />
+          <span class="slider"></span>
+          <span class="toggle-label">{{ t('settings.cloudSync') }}</span>
+        </label>
+        <div class="setting-hint">{{ account ? t('settings.cloudSyncHint') : t('settings.cloudSyncNeedLogin') }}</div>
+        <div v-if="account" class="setting-row account-actions">
+          <button class="browse-btn" :disabled="cloudSyncBusy || !netOnline" @click="syncNow">
+            {{ t('settings.cloudSyncNow') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
       <div class="section-title">{{ t('settings.other') }}</div>
 
       <div class="setting-card">
@@ -1187,6 +1370,51 @@ function handleVersionClick(e: MouseEvent) {
 .skin-error {
   font-size: 12px;
   color: #c0392b;
+}
+
+/* Crystal 账号 */
+.account-intro {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+.account-offline {
+  color: #c0392b;
+}
+.account-actions {
+  margin-top: 10px;
+  justify-content: space-between;
+}
+.account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.account-id {
+  min-width: 0;
+}
+.account-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-color);
+}
+.account-email {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--label-color);
+  overflow-wrap: anywhere;
+}
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-color);
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
 }
 .color-grid {
   display: grid;

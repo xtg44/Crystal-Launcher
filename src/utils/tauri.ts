@@ -871,6 +871,45 @@ export async function markChangelogSeen(version: string): Promise<void> {
   await invoke('mark_changelog_seen', { version })
 }
 
+// ============ Crystal 账号与游玩数据云端同步 ============
+export interface CrystalAccount {
+  username: string
+  email: string
+  cloudSync: boolean
+}
+
+export interface CloudSyncResult {
+  /** 本次上传的版本条数 */
+  versions: number
+  /** 这些版本的累计时长（秒） */
+  totalSeconds: number
+}
+
+/** 当前登录的 Crystal 账号（null = 未登录） */
+export async function getCrystalAccount(): Promise<CrystalAccount | null> {
+  return await invoke('crystal_account')
+}
+
+/** 用官网账号登录（邮箱 + 密码）。断网时会抛「网络不可用」错误 */
+export async function crystalLogin(email: string, password: string): Promise<CrystalAccount> {
+  return await invoke('crystal_login', { email, password })
+}
+
+/** 退出登录（本地游玩数据保留，随时可以再登录同步） */
+export async function crystalLogout(): Promise<void> {
+  await invoke('crystal_logout')
+}
+
+/** 开关「将我的游玩数据同步至云端」，开启时会立刻同步一次 */
+export async function setCloudSync(enabled: boolean): Promise<void> {
+  await invoke('crystal_set_cloud_sync', { enabled })
+}
+
+/** 立即同步一次游玩数据 */
+export async function syncPlaytimeNow(): Promise<CloudSyncResult> {
+  return await invoke('crystal_sync_now')
+}
+
 // ============ Touch Bar（macOS） ============
 /** 监听 Touch Bar 按钮点击（动作名：launch / home / versions / download / terracotta / ai / settings / music） */
 export async function listenTouchBarAction(callback: (action: string) => void): Promise<() => void> {

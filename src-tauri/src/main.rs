@@ -159,6 +159,18 @@ pub struct AppConfig {
     /// 每个版本的累计游玩时长（秒），key = 版本名 —— 各版本独立统计
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub playtimes: HashMap<String, u64>,
+    /// Crystal 账号登录凭证（官网 api.php 签发的 JWT，30 天有效）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crystal_token: Option<String>,
+    /// Crystal 账号用户名（仅本地展示）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crystal_username: Option<String>,
+    /// Crystal 账号邮箱（仅本地展示，不会随游玩数据上传）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crystal_email: Option<String>,
+    /// 把游玩数据（版本名 + 时长）同步到云端，默认关闭
+    #[serde(default)]
+    pub cloud_sync: bool,
 }
 
 fn default_true() -> bool {
@@ -226,6 +238,10 @@ impl Default for AppConfig {
             offline_skin_path: None,
             prefer_offline: false,
             playtimes: HashMap::new(),
+            crystal_token: None,
+            crystal_username: None,
+            crystal_email: None,
+            cloud_sync: false,
         }
     }
 }
@@ -10132,6 +10148,8 @@ launcher_version:0.1.0
             // 进程退出即结算本次游玩时长（版本管理里能看到累计值）
             accumulate_playtime(&playtime_app, &playtime_version, launched_at.elapsed().as_secs())
                 .await;
+            // 开了云端同步的话顺手推一次，用户不用手动点
+            maybe_sync_cloud(&playtime_app).await;
             match status {
                 Ok(exit_code) => {
                     let _ = window.emit("launch-status", json!({
@@ -11318,6 +11336,264 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     })
 }
 
+// ========== 7.4 Crystal 账号与游玩数据云同步 ==========
+// 复用官网站点已有的账号体系（api.php?action=login 签发 JWT），启动器这边不另建账号。
+// 上传内容只有「版本名 + 累计秒数」，不含存档、皮肤、邮箱等任何其他数据。
+
+const SITE_API: &str = "https://crystallauncher.cn/api.php";
+
+/// 已登录的 Crystal 账号（返回给前端展示用）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CrystalAccount {
+    pub username: String,
+    #[serde(default)]
+    pub email: String,
+    pub cloud_sync: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncResult {
+    /// 本次上传的版本条数
+    pub versions: u32,
+    /// 这些版本的累计时长（秒）
+    pub total_seconds: u64,
+}
+
+/// 网络错误翻成人话：「断网」和「服务端报错」要能区分开，否则用户不知道该修网络还是改密码
+fn net_err(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        "网络请求超时，请检查网络连接后重试".to_string()
+    } else if e.is_connect() {
+        "网络不可用，请检查网络连接后重试".to_string()
+    } else {
+        format!("请求失败: {}", e)
+    }
+}
+
+/// 登录 Crystal 账号（邮箱 + 密码，走官网 api.php）。成功后凭证写进本地配置。
+#[tauri::command]
+async fn crystal_login(
+    app_handle: tauri::AppHandle,
+    email: String,
+    password: String,
+) -> Result<CrystalAccount, String> {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() || password.is_empty() {
+        return Err("请输入邮箱和密码".to_string());
+    }
+
+    let client = auth_http_client()?;
+    let resp = client
+        .post(format!("{}?action=login", SITE_API))
+        .json(&serde_json::json!({ "email": email, "password": password }))
+        .send()
+        .await
+        .map_err(net_err)?;
+
+    let status = resp.status();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析登录结果失败: {}", e))?;
+    if !status.is_success() {
+        return Err(body["message"]
+            .as_str()
+            .unwrap_or("登录失败，请检查邮箱和密码")
+            .to_string());
+    }
+
+    let token = body["token"]
+        .as_str()
+        .ok_or_else(|| "登录失败：服务端未返回凭证".to_string())?
+        .to_string();
+    let username = body["user"]["username"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    let state = app_handle.state::<AppState>();
+    let mut config = state.config.lock().await;
+    config.crystal_token = Some(token);
+    config.crystal_username = Some(username.clone());
+    config.crystal_email = Some(email.clone());
+    let cloud_sync = config.cloud_sync;
+    write_config(&state, &config)?;
+
+    Ok(CrystalAccount {
+        username,
+        email,
+        cloud_sync,
+    })
+}
+
+/// 退出 Crystal 账号：清掉本地凭证（游玩数据仍留在本地，随时可再登录同步）
+#[tauri::command]
+async fn crystal_logout(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let mut config = state.config.lock().await;
+    config.crystal_token = None;
+    config.crystal_username = None;
+    config.crystal_email = None;
+    write_config(&state, &config)
+}
+
+/// 当前登录的账号（None = 未登录）
+#[tauri::command]
+async fn crystal_account(app_handle: tauri::AppHandle) -> Result<Option<CrystalAccount>, String> {
+    let state = app_handle.state::<AppState>();
+    let config = state.config.lock().await;
+    let logged_in = config
+        .crystal_token
+        .as_ref()
+        .map(|t| !t.trim().is_empty())
+        .unwrap_or(false);
+    if !logged_in {
+        return Ok(None);
+    }
+    Ok(Some(CrystalAccount {
+        username: config.crystal_username.clone().unwrap_or_default(),
+        email: config.crystal_email.clone().unwrap_or_default(),
+        cloud_sync: config.cloud_sync,
+    }))
+}
+
+/// 汇总要上传的游玩数据：只取「本地仍然存在、且真的玩过」的版本。
+/// 删掉的版本不上传（云端主页就不会显示它），装过没玩过的 0 秒记录也不占地方。
+async fn collect_cloud_playtimes(app_handle: &tauri::AppHandle) -> Vec<(String, u64)> {
+    let state = app_handle.state::<AppState>();
+    let playtimes = {
+        let config = state.config.lock().await;
+        config.playtimes.clone()
+    };
+
+    let installed: std::collections::HashSet<String> = get_local_versions(app_handle.clone())
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+
+    let mut items: Vec<(String, u64)> = playtimes
+        .into_iter()
+        .filter(|(name, secs)| *secs > 0 && installed.contains(name))
+        .collect();
+    // 时长降序，接口日志与前端展示都更直观
+    items.sort_by(|a, b| b.1.cmp(&a.1));
+    items
+}
+
+/// 真正执行一次同步。命令与「游戏退出后自动同步」共用，避免两套逻辑。
+async fn do_cloud_sync(app_handle: &tauri::AppHandle) -> Result<CloudSyncResult, String> {
+    let state = app_handle.state::<AppState>();
+    let token = {
+        let config = state.config.lock().await;
+        if !config.cloud_sync {
+            return Err("请先开启「将我的游玩数据同步至云端」".to_string());
+        }
+        config.crystal_token.clone()
+    };
+    let token = token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "请先登录 Crystal 账号".to_string())?;
+
+    let items = collect_cloud_playtimes(app_handle).await;
+    let total_seconds: u64 = items.iter().map(|(_, s)| *s).sum();
+    let versions: Vec<serde_json::Value> = items
+        .iter()
+        .map(|(name, secs)| serde_json::json!({ "name": name, "seconds": secs }))
+        .collect();
+
+    let client = auth_http_client()?;
+    let resp = client
+        .post(format!("{}?action=playtime_sync", SITE_API))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "versions": versions }))
+        .send()
+        .await
+        .map_err(net_err)?;
+
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::json!({}));
+    if status.as_u16() == 401 {
+        // 凭证过期：清掉本地登录态，让界面回到「未登录」
+        let mut config = state.config.lock().await;
+        config.crystal_token = None;
+        config.crystal_username = None;
+        config.crystal_email = None;
+        let _ = write_config(&state, &config);
+        return Err("登录已过期，请重新登录 Crystal 账号".to_string());
+    }
+    if !status.is_success() {
+        return Err(body["message"]
+            .as_str()
+            .unwrap_or("同步失败，请稍后重试")
+            .to_string());
+    }
+
+    Ok(CloudSyncResult {
+        versions: items.len() as u32,
+        total_seconds,
+    })
+}
+
+/// 手动同步一次
+#[tauri::command]
+async fn crystal_sync_now(app_handle: tauri::AppHandle) -> Result<CloudSyncResult, String> {
+    do_cloud_sync(&app_handle).await
+}
+
+/// 开关「将我的游玩数据同步至云端」。开启时立刻同步一次，让云端马上有数据。
+#[tauri::command]
+async fn crystal_set_cloud_sync(
+    app_handle: tauri::AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    {
+        let mut config = state.config.lock().await;
+        if enabled
+            && config
+                .crystal_token
+                .as_ref()
+                .map(|t| t.trim().is_empty())
+                .unwrap_or(true)
+        {
+            return Err("请先登录 Crystal 账号".to_string());
+        }
+        config.cloud_sync = enabled;
+        write_config(&state, &config)?;
+    }
+    if enabled {
+        // 首次开启的同步失败不该把开关回滚（用户可能只是暂时断网），
+        // 但错误要传回去，让界面明确提示「已开启，本次同步失败」。
+        do_cloud_sync(&app_handle).await?;
+    }
+    Ok(())
+}
+
+/// 游戏退出后自动同步（开关关闭或未登录时静默跳过，不打扰用户）
+async fn maybe_sync_cloud(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
+    let should = {
+        let config = state.config.lock().await;
+        config.cloud_sync
+            && config
+                .crystal_token
+                .as_ref()
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false)
+    };
+    if !should {
+        return;
+    }
+    match do_cloud_sync(app_handle).await {
+        Ok(r) => println!("[云同步] 已同步 {} 个版本，共 {} 秒", r.versions, r.total_seconds),
+        Err(e) => eprintln!("[云同步] 失败: {e}"),
+    }
+}
+
 // ========== 8. 扫描 Java 路径 ==========
 #[tauri::command]
 async fn get_java_paths() -> Result<Vec<String>, String> {
@@ -11670,6 +11946,11 @@ fn main() {
             get_app_version,
             mark_changelog_seen,
             check_for_updates,
+            crystal_login,
+            crystal_logout,
+            crystal_account,
+            crystal_sync_now,
+            crystal_set_cloud_sync,
             get_java_paths,
             get_required_java,
             start_device_auth,
