@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, AtomicBool, Ordering};
 use std::time::Instant;
 use tauri::{Emitter, Manager, Window};
 use tokio::sync::{Mutex, Semaphore};
@@ -1828,6 +1828,319 @@ async fn download_game(
     Ok(())
 }
 
+// ========== 辅助：大文件分段并发下载（参考 PCL2 的多线程分段思路） ==========
+// PCL2 下载较大的文件时不走单连接，而是把文件切成若干段，每段一个独立的 Range 请求
+// 同时下载，全部写完后按顺序合并，最后整体校验。单连接在弱网下很容易被 CDN 限速或截断，
+// 分段既能把带宽吃满，也能让单段的失败不影响其它段。
+// 这里复用本项目的临时文件约定：分段文件放在启动器数据目录，合并产物仍是 <文件>.tmp，
+// 校验通过后才改名成正式文件，所以中断后分段文件可以继续续传。
+const SEGMENT_THRESHOLD: u64 = 4 * 1024 * 1024; // 小于 4MiB 的文件分段开销大于收益
+const SEGMENT_MIN_SIZE: u64 = 1024 * 1024; // 每段至少 1MiB
+const SEGMENT_MAX: u64 = 8; // 单个文件最多 8 段
+const SEGMENT_CONCURRENCY: usize = 16; // 全局分段并发上限，避免和文件级并发叠加
+
+/// 分段下载的三种结果：完成 / 该源不支持分段 / 分段失败（都由调用方决定回退）
+enum SegmentOutcome {
+    Done,
+    Unsupported,
+    Failed,
+}
+
+static SEGMENT_SEM: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
+
+fn segment_semaphore() -> Arc<Semaphore> {
+    SEGMENT_SEM
+        .get_or_init(|| Arc::new(Semaphore::new(SEGMENT_CONCURRENCY)))
+        .clone()
+}
+
+fn segment_part_dir(dest: &Path) -> PathBuf {
+    app_data_dir()
+        .join("temp")
+        .join("segments")
+        .join(format!("{:016x}", path_hash(dest)))
+}
+
+/// 探测源是否支持 Range，并取出文件总长度（Content-Range: "bytes 0-0/123456" 里的总数）
+async fn probe_total_size(client: &reqwest::Client, url: &str) -> Option<u64> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(25),
+        client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return None;
+    }
+    let value = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    let total = value.rsplit('/').next()?.trim().parse::<u64>().ok()?;
+    if total == 0 { None } else { Some(total) }
+}
+
+async fn download_segmented(
+    client: &reqwest::Client,
+    source_url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    window: &Window,
+    cancel_flag: &Arc<AtomicBool>,
+    progress_range: Option<(f64, f64)>,
+) -> SegmentOutcome {
+    let total = match probe_total_size(client, source_url).await {
+        Some(t) => t,
+        None => return SegmentOutcome::Unsupported,
+    };
+    if total < SEGMENT_THRESHOLD {
+        return SegmentOutcome::Unsupported;
+    }
+
+    let seg_count = (total / SEGMENT_MIN_SIZE).clamp(2, SEGMENT_MAX);
+    let seg_size = (total + seg_count - 1) / seg_count;
+    let segments: Vec<(u64, u64)> = (0..seg_count)
+        .map(|i| {
+            let start = i * seg_size;
+            (start, (start + seg_size).min(total) - 1)
+        })
+        .filter(|(start, _)| *start < total)
+        .collect();
+
+    let temp_path = dest.with_extension("tmp");
+    let parts_dir = segment_part_dir(dest);
+    if let Err(e) = fs::create_dir_all(&parts_dir) {
+        eprintln!("创建分段临时目录失败: {}", e);
+        return SegmentOutcome::Failed;
+    }
+
+    let done_bytes = Arc::new(AtomicU64::new(0));
+    let last_pct = Arc::new(AtomicI64::new(-1));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut tasks = Vec::new();
+
+    for (idx, (seg_start, seg_end)) in segments.iter().enumerate() {
+        let part = parts_dir.join(format!("seg_{:02}", idx));
+        let seg_len = seg_end - seg_start + 1;
+
+        // 断点续传：上一轮中断留下的分段文件从它自己的末尾继续，不重头下
+        let existing = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if existing >= seg_len {
+            done_bytes.fetch_add(seg_len, Ordering::Relaxed);
+            continue;
+        }
+        done_bytes.fetch_add(existing, Ordering::Relaxed);
+
+        let client = client.clone();
+        let window = window.clone();
+        let cancel_flag = cancel_flag.clone();
+        let cancelled = cancelled.clone();
+        let done_bytes = done_bytes.clone();
+        let last_pct = last_pct.clone();
+        let sem = segment_semaphore();
+        let url = source_url.to_string();
+        let start = *seg_start;
+        let end = *seg_end;
+
+        tasks.push(tokio::spawn(async move {
+            let _permit = match sem.acquire().await {
+                Ok(p) => p,
+                Err(_) => return Err(()),
+            };
+            for attempt in 0..3u8 {
+                if cancelled.load(Ordering::SeqCst) || cancel_flag.load(Ordering::SeqCst) {
+                    return Err(());
+                }
+                if attempt > 0 {
+                    sleep(Duration::from_millis(300 * attempt as u64)).await;
+                }
+
+                // 每轮都从磁盘上的实际长度算起点：中途重试时已经写下的字节不会重复下载
+                let current = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                let from = start + current;
+                if from > end {
+                    return Ok(());
+                }
+
+                let request = client
+                    .get(&url)
+                    .header(reqwest::header::RANGE, format!("bytes={}-{}", from, end));
+                let resp = match tokio::time::timeout(Duration::from_secs(25), request.send()).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => {
+                        eprintln!("分段 {} 请求失败: {}", idx, e);
+                        continue;
+                    }
+                    Err(_) => {
+                        eprintln!("分段 {} 请求超时 (25s)", idx);
+                        continue;
+                    }
+                };
+                if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                    eprintln!("分段 {} 返回 HTTP {}，放弃分段", idx, resp.status());
+                    return Err(());
+                }
+
+                let mut file = match fs::OpenOptions::new().create(true).append(true).open(&part) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        eprintln!("打开分段文件失败: {}", e);
+                        return Err(());
+                    }
+                };
+
+                let mut stream = resp.bytes_stream();
+                let mut stream_ok = true;
+                loop {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        cancelled.store(true, Ordering::SeqCst);
+                        return Err(());
+                    }
+                    match tokio::time::timeout(Duration::from_secs(45), stream.next()).await {
+                        Ok(Some(Ok(chunk))) => {
+                            if let Err(e) = file.write_all(&chunk) {
+                                eprintln!("写入分段 {} 失败: {}", idx, e);
+                                stream_ok = false;
+                                break;
+                            }
+                            let done = done_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed)
+                                + chunk.len() as u64;
+                            // 只有客户端 jar 这类串行大文件才按字节推进度，其它文件由各自的
+                            // 文件计数进度统一汇报，避免两套进度互相覆盖
+                            if let Some((p_start, p_end)) = progress_range {
+                                let pct = (done * 100 / total) as i64;
+                                if last_pct.swap(pct, Ordering::Relaxed) != pct {
+                                    let progress =
+                                        p_start + (p_end - p_start) * (done as f64 / total as f64);
+                                    let _ = window.emit("download-progress", json!({
+                                        "stage": "下载客户端",
+                                        "progress": progress.round() as u64,
+                                        "downloaded": done,
+                                        "total": total,
+                                    }));
+                                }
+                            }
+                        }
+                        Ok(Some(Err(e))) => {
+                            eprintln!("分段 {} 读取失败: {}", idx, e);
+                            stream_ok = false;
+                            break;
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            eprintln!("分段 {} 45 秒无数据", idx);
+                            stream_ok = false;
+                            break;
+                        }
+                    }
+                }
+                drop(file);
+
+                if stream_ok {
+                    let len = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                    if len >= (end - start + 1) {
+                        return Ok(());
+                    }
+                    eprintln!("分段 {} 不完整: {}/{} 字节", idx, len, end - start + 1);
+                }
+            }
+            Err(())
+        }));
+    }
+
+    let mut failed = false;
+    for task in tasks {
+        if !matches!(task.await, Ok(Ok(()))) {
+            failed = true;
+        }
+    }
+    if failed || cancel_flag.load(Ordering::SeqCst) {
+        if !cancel_flag.load(Ordering::SeqCst) {
+            eprintln!("分段下载失败，回退单流: {}", source_url);
+        }
+        return SegmentOutcome::Failed;
+    }
+
+    if progress_range.is_some() {
+        let _ = window.emit("download-progress", json!({ "stage": "正在合并文件...", "progress": 99 }));
+    }
+
+    // 合并分段，同时算整文件 SHA-1，避免合并完再读一遍磁盘
+    let mut out = match fs::File::create(&temp_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("创建合并文件失败: {}", e);
+            return SegmentOutcome::Failed;
+        }
+    };
+    let mut hasher = sha1::Sha1::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    for idx in 0..segments.len() {
+        let part = parts_dir.join(format!("seg_{:02}", idx));
+        let mut f = match fs::File::open(&part) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("读取分段 {} 失败: {}", idx, e);
+                let _ = fs::remove_dir_all(&parts_dir);
+                let _ = fs::remove_file(&temp_path);
+                return SegmentOutcome::Failed;
+            }
+        };
+        loop {
+            match std::io::Read::read(&mut f, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                    if let Err(e) = out.write_all(&buf[..n]) {
+                        eprintln!("写入合并文件失败: {}", e);
+                        let _ = fs::remove_dir_all(&parts_dir);
+                        let _ = fs::remove_file(&temp_path);
+                        return SegmentOutcome::Failed;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("读取分段 {} 失败: {}", idx, e);
+                    let _ = fs::remove_dir_all(&parts_dir);
+                    let _ = fs::remove_file(&temp_path);
+                    return SegmentOutcome::Failed;
+                }
+            }
+        }
+    }
+    drop(out);
+
+    let written = fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
+    if written != total {
+        eprintln!("分段合并后大小不符: 期望 {} 实际 {}", total, written);
+        let _ = fs::remove_dir_all(&parts_dir);
+        let _ = fs::remove_file(&temp_path);
+        return SegmentOutcome::Failed;
+    }
+
+    if let Some(sha1) = expected_sha1 {
+        let hash = hex::encode(hasher.finalize());
+        if hash != sha1 {
+            eprintln!("分段下载 SHA1 校验失败: 期望 {} 实际 {}", sha1, hash);
+            let _ = fs::remove_dir_all(&parts_dir);
+            let _ = fs::remove_file(&temp_path);
+            return SegmentOutcome::Failed;
+        }
+    }
+
+    let _ = fs::remove_dir_all(&parts_dir);
+    let _ = fs::remove_file(dest);
+    if fs::rename(&temp_path, dest).is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return SegmentOutcome::Failed;
+    }
+    SegmentOutcome::Done
+}
+
 // ========== 辅助：使用镜像源下载文件 ==========
 // progress_range: Some((start, end)) 时，在下载过程中按字节数发射进度事件（用于大文件串行下载，如客户端 jar）
 async fn download_with_mirrors(
@@ -1869,7 +2182,7 @@ async fn download_with_mirrors(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    let max_retries = 2;
+    let max_retries = 3;
     // 单次下载 45 秒无数据即超时，避免卡死在慢速源
     let chunk_timeout = Duration::from_secs(45);
 
@@ -1927,17 +2240,55 @@ async fn download_with_mirrors(
             return Err("下载已取消".to_string());
         }
 
+        // 大文件先走分段并发（对齐 PCL2）：源不支持 Range 或分段失败时，
+        // 立刻退回下面的单流 + 断点续传逻辑，保证兼容性不受影响。
+        // 已有 .tmp 说明是上一轮单流下载的断点，继续续传它，不重新分段。
+        let has_partial = std::fs::metadata(dest.with_extension("tmp"))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+        if !has_partial {
+            match download_segmented(
+                client,
+                source_url,
+                dest,
+                expected_sha1,
+                window,
+                cancel_flag,
+                progress_range,
+            )
+            .await
+            {
+                SegmentOutcome::Done => return Ok(()),
+                SegmentOutcome::Unsupported => {}
+                SegmentOutcome::Failed => {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        return Err("下载已取消".to_string());
+                    }
+                    eprintln!("分段下载失败，改用单流下载: {}", source_url);
+                }
+            }
+        }
+
         for attempt in 0..max_retries {
             if cancel_flag.load(Ordering::SeqCst) {
                 return Err("下载已取消".to_string());
             }
             if attempt > 0 {
-                sleep(Duration::from_millis(200)).await;
+                // 退避重试：连续失败后立刻重撞同一节点只会更慢
+                sleep(Duration::from_millis(300 * attempt as u64)).await;
             }
 
+            let temp_path = dest.with_extension("tmp");
+            // 断点续传：上一次中断留下的 .tmp 从断点继续，弱网下大文件才不会每次重头来
+            let resume_from = std::fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
+
             let source_tag = if source_url == url { "原始" } else { "镜像" };
+            let mut request = client.get(source_url);
+            if resume_from > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={}-", resume_from));
+            }
             // send 加 25 秒超时，防止源不响应时无限挂起；大文件传输本身不设总超时
-            let response = match tokio::time::timeout(Duration::from_secs(25), client.get(source_url).send()).await {
+            let response = match tokio::time::timeout(Duration::from_secs(25), request.send()).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(e)) => {
                     eprintln!("{}源请求失败 ({}): {}", source_tag, source_url, e);
@@ -1957,19 +2308,38 @@ async fn download_with_mirrors(
                 continue;
             }
 
-            let temp_path = dest.with_extension("tmp");
-            let mut file = match std::fs::File::create(&temp_path) {
+            // 206 才是服务器接受了续传；返回 200 说明不支持 Range，只能从头写
+            let resuming = resume_from > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let base_bytes: u64 = if resuming { resume_from } else { 0 };
+            let total_bytes = response.content_length().unwrap_or(0) + base_bytes;
+
+            let opened = if resuming {
+                std::fs::OpenOptions::new().write(true).append(true).open(&temp_path)
+            } else {
+                std::fs::File::create(&temp_path)
+            };
+            let mut file = match opened {
                 Ok(f) => f,
                 Err(e) => {
                     eprintln!("创建临时文件失败: {}", e);
+                    let _ = std::fs::remove_file(&temp_path);
                     continue;
                 }
             };
 
-            let total_bytes = response.content_length().unwrap_or(0);
-            let mut downloaded_bytes: u64 = 0;
+            let mut downloaded_bytes: u64 = base_bytes;
             let mut stream = response.bytes_stream();
             let mut hasher = sha1::Sha1::new();
+            if resuming {
+                // 续传时必须把断点前的内容也喂给校验器，否则 sha1 只覆盖新下的字节
+                match std::fs::read(&temp_path) {
+                    Ok(existing) => hasher.update(&existing),
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&temp_path);
+                        continue;
+                    }
+                }
+            }
             let mut stream_ok = true;
             let mut last_emit_percent: i64 = -1;
 
@@ -2022,14 +2392,14 @@ async fn download_with_mirrors(
             }
 
             if !stream_ok {
-                let _ = std::fs::remove_file(&temp_path);
+                // 保留 .tmp：下次尝试从断点续传，不再把已下的几十 MB 丢掉重来
                 // 流读取失败（解码错误/截断）：CDN 截断是偶发的，同源重试大概率成功
                 continue;
             }
 
             // Content-Length 完整性校验：服务器声明了长度就必须完全匹配，防止截断文件被保存
             if total_bytes > 0 && downloaded_bytes != total_bytes {
-                let _ = std::fs::remove_file(&temp_path);
+                // 同上：保留断点文件，下一轮从当前进度继续
                 eprintln!("文件不完整: 期望 {} 字节, 实际 {} 字节 ({})", total_bytes, downloaded_bytes, source_url);
                 continue;
             }
@@ -2049,6 +2419,8 @@ async fn download_with_mirrors(
                 let _ = std::fs::remove_file(&temp_path);
                 continue;
             }
+            // 单流已经成功，之前分段留下的临时目录一并清掉
+            let _ = std::fs::remove_dir_all(segment_part_dir(dest));
             return Ok(());
         }
         eprintln!("源 {} 失败，切换下一个", source_url);
