@@ -156,7 +156,36 @@
     "common.cancel": "Cancel",
     "common.requestFailed": "Request failed.",
     "common.badRequest": "Invalid request.",
-    "common.serverError": "Server error."
+    "common.serverError": "Server error.",
+    "meta.profileTitle": "Profile — Crystal Launcher",
+    "meta.profileDescription": "The Minecraft versions you have played and how long you played them.",
+    "profile.title": "Profile",
+    "profile.lead": "Every version you have played, and how long you spent in each.",
+    "profile.loginTitle": "Sign in to see your profile",
+    "profile.loginHint": "Use the email and password you signed up with.",
+    "profile.email": "Email",
+    "profile.password": "Password",
+    "profile.login": "Sign in",
+    "profile.loggingIn": "Signing in…",
+    "profile.loadFail": "Could not load the data. Please try again later.",
+    "profile.notPublic": "This user has not made their play data public.",
+    "profile.notFound": "This profile does not exist.",
+    "profile.totalTime": "Total play time",
+    "profile.versionCount": "{n} versions",
+    "profile.lastSynced": "Last synced",
+    "profile.visibility": "Make my profile public",
+    "profile.visibilityHint": "When off, only you can see this data. When on, anyone with the link can see your versions and play time — never your email.",
+    "profile.linkLabel": "Profile link",
+    "profile.copy": "Copy",
+    "profile.copied": "Copied",
+    "profile.empty": "No play data yet. Sign in and turn on syncing in the launcher under Settings → Crystal Account, and the versions you play will appear here.",
+    "profile.privacy": "Privacy: only version names and total play time are stored here — never saves, skins or your email address.",
+    "profile.mine": "My profile",
+    "profile.hours": "{n} h",
+    "profile.minutes": "{n} min",
+    "profile.underMin": "under 1 min",
+    "profile.privateNote": "Your profile is private — only you can see it.",
+    "profile.publicNote": "Your profile is public — anyone with the link can see it.",
   };
 
   const ZH_CN = {
@@ -292,7 +321,36 @@
     "common.cancel": "取消",
     "common.requestFailed": "请求失败。",
     "common.badRequest": "参数错误。",
-    "common.serverError": "服务器错误。"
+    "common.serverError": "服务器错误。",
+    "meta.profileTitle": "用户主页 — Crystal Launcher 水晶启动器",
+    "meta.profileDescription": "查看自己玩过的我的世界版本与各自的游玩时长。",
+    "profile.title": "用户主页",
+    "profile.lead": "玩过的每个版本，以及各自的游玩时长。",
+    "profile.loginTitle": "登录后查看你的主页",
+    "profile.loginHint": "用注册时的邮箱和密码登录。",
+    "profile.email": "邮箱",
+    "profile.password": "密码",
+    "profile.login": "登录",
+    "profile.loggingIn": "登录中…",
+    "profile.loadFail": "数据加载失败，请稍后再试。",
+    "profile.notPublic": "该用户未公开游玩数据。",
+    "profile.notFound": "这个主页不存在。",
+    "profile.totalTime": "总游玩时长",
+    "profile.versionCount": "{n} 个版本",
+    "profile.lastSynced": "最近同步",
+    "profile.visibility": "公开我的主页",
+    "profile.visibilityHint": "关闭时只有你自己能看到这些数据；开启后任何拿到链接的人都能看到版本与时长（不含邮箱）。",
+    "profile.linkLabel": "主页链接",
+    "profile.copy": "复制",
+    "profile.copied": "已复制",
+    "profile.empty": "还没有游玩数据。在启动器「设置 → Crystal 账号」里登录并开启同步后，这里会显示你玩过的版本。",
+    "profile.privacy": "隐私说明：这里只保存版本名称与累计游玩时长，不保存存档、皮肤或邮箱地址。",
+    "profile.mine": "我的主页",
+    "profile.hours": "{n} 小时",
+    "profile.minutes": "{n} 分钟",
+    "profile.underMin": "不到 1 分钟",
+    "profile.privateNote": "你的主页目前是私密的，只有你自己能看到。",
+    "profile.publicNote": "你的主页已公开，任何拿到链接的人都能看到。",
   };
 
   const ZH_TW = {
@@ -428,7 +486,36 @@
     "common.cancel": "取消",
     "common.requestFailed": "請求失敗。",
     "common.badRequest": "參數錯誤。",
-    "common.serverError": "伺服器錯誤。"
+    "common.serverError": "伺服器錯誤。",
+    "meta.profileTitle": "使用者主頁 — Crystal Launcher 水晶啟動器",
+    "meta.profileDescription": "查看自己玩過的我的世界版本與各自的遊玩時長。",
+    "profile.title": "使用者主頁",
+    "profile.lead": "玩過的每個版本，以及各自的遊玩時長。",
+    "profile.loginTitle": "登入後查看你的主頁",
+    "profile.loginHint": "用註冊時的電子郵件與密碼登入。",
+    "profile.email": "電子郵件",
+    "profile.password": "密碼",
+    "profile.login": "登入",
+    "profile.loggingIn": "登入中…",
+    "profile.loadFail": "資料載入失敗，請稍後再試。",
+    "profile.notPublic": "該使用者未公開遊玩資料。",
+    "profile.notFound": "這個主頁不存在。",
+    "profile.totalTime": "總遊玩時長",
+    "profile.versionCount": "{n} 個版本",
+    "profile.lastSynced": "最近同步",
+    "profile.visibility": "公開我的主頁",
+    "profile.visibilityHint": "關閉時只有你自己能看到這些資料；開啟後任何拿到連結的人都能看到版本與時長（不含電子郵件）。",
+    "profile.linkLabel": "主頁連結",
+    "profile.copy": "複製",
+    "profile.copied": "已複製",
+    "profile.empty": "還沒有遊玩資料。在啟動器「設定 → Crystal 帳號」裡登入並開啟同步後，這裡會顯示你玩過的版本。",
+    "profile.privacy": "隱私說明：這裡只儲存版本名稱與累計遊玩時長，不儲存存檔、外觀或電子郵件。",
+    "profile.mine": "我的主頁",
+    "profile.hours": "{n} 小時",
+    "profile.minutes": "{n} 分鐘",
+    "profile.underMin": "不到 1 分鐘",
+    "profile.privateNote": "你的主頁目前是私密的，只有你自己能看到。",
+    "profile.publicNote": "你的主頁已公開，任何拿到連結的人都能看到。",
   };
 
   const JA = {
@@ -564,7 +651,36 @@
     "common.cancel": "キャンセル",
     "common.requestFailed": "リクエストに失敗しました。",
     "common.badRequest": "不正なリクエストです。",
-    "common.serverError": "サーバーエラー。"
+    "common.serverError": "サーバーエラー。",
+    "meta.profileTitle": "プロフィール — Crystal Launcher",
+    "meta.profileDescription": "遊んだマイクラのバージョンと、それぞれのプレイ時間。",
+    "profile.title": "プロフィール",
+    "profile.lead": "遊んだバージョンと、それぞれのプレイ時間。",
+    "profile.loginTitle": "ログインしてプロフィールを表示",
+    "profile.loginHint": "登録時のメールアドレスとパスワードでログインしてください。",
+    "profile.email": "メールアドレス",
+    "profile.password": "パスワード",
+    "profile.login": "ログイン",
+    "profile.loggingIn": "ログイン中…",
+    "profile.loadFail": "データを読み込めませんでした。しばらくしてからお試しください。",
+    "profile.notPublic": "このユーザーはプレイデータを公開していません。",
+    "profile.notFound": "このプロフィールは存在しません。",
+    "profile.totalTime": "合計プレイ時間",
+    "profile.versionCount": "{n} バージョン",
+    "profile.lastSynced": "最終同期",
+    "profile.visibility": "プロフィールを公開する",
+    "profile.visibilityHint": "オフのときはご本人だけが閲覧できます。オンにするとリンクを知っている人がバージョンとプレイ時間を見られます（メールアドレスは表示されません）。",
+    "profile.linkLabel": "プロフィールのリンク",
+    "profile.copy": "コピー",
+    "profile.copied": "コピーしました",
+    "profile.empty": "まだプレイデータがありません。ランチャーの「設定 → Crystal アカウント」でログインし同期を有効にすると、ここに表示されます。",
+    "profile.privacy": "プライバシー：ここに保存されるのはバージョン名と累計プレイ時間だけです。セーブデータ、スキン、メールアドレスは保存しません。",
+    "profile.mine": "マイプロフィール",
+    "profile.hours": "{n} 時間",
+    "profile.minutes": "{n} 分",
+    "profile.underMin": "1 分未満",
+    "profile.privateNote": "このプロフィールは非公開です。ご本人だけが閲覧できます。",
+    "profile.publicNote": "このプロフィールは公開されています。リンクを知っている人は誰でも閲覧できます。",
   };
 
   const KO = {
@@ -700,7 +816,36 @@
     "common.cancel": "취소",
     "common.requestFailed": "요청에 실패했습니다.",
     "common.badRequest": "잘못된 요청입니다.",
-    "common.serverError": "서버 오류."
+    "common.serverError": "서버 오류.",
+    "meta.profileTitle": "프로필 — Crystal Launcher",
+    "meta.profileDescription": "플레이한 마인크래프트 버전과 각 버전의 플레이 시간.",
+    "profile.title": "프로필",
+    "profile.lead": "플레이한 모든 버전과 각 버전의 플레이 시간.",
+    "profile.loginTitle": "로그인하고 프로필 보기",
+    "profile.loginHint": "가입할 때 사용한 이메일과 비밀번호로 로그인하세요.",
+    "profile.email": "이메일",
+    "profile.password": "비밀번호",
+    "profile.login": "로그인",
+    "profile.loggingIn": "로그인 중…",
+    "profile.loadFail": "데이터를 불러오지 못했습니다. 잠시 후 다시 시도하세요.",
+    "profile.notPublic": "이 사용자는 플레이 데이터를 공개하지 않았습니다.",
+    "profile.notFound": "존재하지 않는 프로필입니다.",
+    "profile.totalTime": "총 플레이 시간",
+    "profile.versionCount": "{n}개 버전",
+    "profile.lastSynced": "최근 동기화",
+    "profile.visibility": "내 프로필 공개",
+    "profile.visibilityHint": "끄면 나만 볼 수 있습니다. 켜면 링크를 아는 누구나 버전과 플레이 시간을 볼 수 있습니다(이메일은 표시되지 않습니다).",
+    "profile.linkLabel": "프로필 링크",
+    "profile.copy": "복사",
+    "profile.copied": "복사됨",
+    "profile.empty": "아직 플레이 데이터가 없습니다. 런처의 「설정 → Crystal 계정」에서 로그인하고 동기화를 켜면 여기에 표시됩니다.",
+    "profile.privacy": "개인정보: 여기에는 버전 이름과 누적 플레이 시간만 저장되며, 저장 파일·스킨·이메일은 저장하지 않습니다.",
+    "profile.mine": "내 프로필",
+    "profile.hours": "{n}시간",
+    "profile.minutes": "{n}분",
+    "profile.underMin": "1분 미만",
+    "profile.privateNote": "현재 프로필은 비공개이며 나만 볼 수 있습니다.",
+    "profile.publicNote": "프로필이 공개되어 링크를 아는 누구나 볼 수 있습니다.",
   };
 
   const FR = {
@@ -836,7 +981,36 @@
     "common.cancel": "Annuler",
     "common.requestFailed": "La requête a échoué.",
     "common.badRequest": "Requête invalide.",
-    "common.serverError": "Erreur serveur."
+    "common.serverError": "Erreur serveur.",
+    "meta.profileTitle": "Profil — Crystal Launcher",
+    "meta.profileDescription": "Les versions de Minecraft auxquelles vous avez joué et leur temps de jeu.",
+    "profile.title": "Profil",
+    "profile.lead": "Toutes les versions auxquelles vous avez joué, et leur temps de jeu.",
+    "profile.loginTitle": "Connectez-vous pour voir votre profil",
+    "profile.loginHint": "Utilisez l\'e-mail et le mot de passe de votre inscription.",
+    "profile.email": "E-mail",
+    "profile.password": "Mot de passe",
+    "profile.login": "Se connecter",
+    "profile.loggingIn": "Connexion…",
+    "profile.loadFail": "Impossible de charger les données. Réessayez plus tard.",
+    "profile.notPublic": "Cet utilisateur n\'a pas rendu ses données publiques.",
+    "profile.notFound": "Ce profil n\'existe pas.",
+    "profile.totalTime": "Temps de jeu total",
+    "profile.versionCount": "{n} versions",
+    "profile.lastSynced": "Dernière synchro",
+    "profile.visibility": "Rendre mon profil public",
+    "profile.visibilityHint": "Désactivé, vous seul voyez ces données. Activé, toute personne ayant le lien voit vos versions et votre temps de jeu — jamais votre e-mail.",
+    "profile.linkLabel": "Lien du profil",
+    "profile.copy": "Copier",
+    "profile.copied": "Copié",
+    "profile.empty": "Aucune donnée pour l\'instant. Connectez-vous et activez la synchronisation dans le lanceur, « Paramètres → Compte Crystal », et vos versions apparaîtront ici.",
+    "profile.privacy": "Confidentialité : seuls les noms de version et le temps de jeu total sont stockés ici — jamais les sauvegardes, les skins ni votre adresse e-mail.",
+    "profile.mine": "Mon profil",
+    "profile.hours": "{n} h",
+    "profile.minutes": "{n} min",
+    "profile.underMin": "moins d\'une minute",
+    "profile.privateNote": "Votre profil est privé : vous seul pouvez le voir.",
+    "profile.publicNote": "Votre profil est public : toute personne ayant le lien peut le voir.",
   };
 
   const DICT = { 'zh-CN': ZH_CN, 'zh-TW': ZH_TW, en: EN, ja: JA, ko: KO, fr: FR };
@@ -869,7 +1043,10 @@
     '提交失败': 'feedback.submitFailed',
     '更新失败': 'feedback.updateFailed',
     '删除失败': 'feedback.deleteFailed',
-    '数据库连接失败，检查 api.php 顶部配置。': 'common.serverError'
+    '数据库连接失败，检查 api.php 顶部配置。': 'common.serverError',
+    '该主页不存在。': 'profile.notFound',
+    '该用户未公开游玩数据。': 'profile.notPublic',
+    '缺少主页参数。': 'profile.notFound'
   };
 
   let current = DEFAULT_LANG;
@@ -935,8 +1112,13 @@
     document.documentElement.lang = htmlLang;
 
     const page = document.body && document.body.dataset ? document.body.dataset.page : 'home';
-    const titleKey = page === 'feedback' ? 'meta.feedbackTitle' : 'meta.title';
-    const descKey = page === 'feedback' ? 'meta.feedbackDescription' : 'meta.description';
+    const PAGE_META = {
+      feedback: ['meta.feedbackTitle', 'meta.feedbackDescription'],
+      profile: ['meta.profileTitle', 'meta.profileDescription']
+    };
+    const pageMeta = PAGE_META[page] || ['meta.title', 'meta.description'];
+    const titleKey = pageMeta[0];
+    const descKey = pageMeta[1];
     document.title = t(titleKey);
 
     const desc = document.querySelector('meta[name="description"]');
