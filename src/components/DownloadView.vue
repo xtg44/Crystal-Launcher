@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cleanSvg } from '../utils/svg.ts'
+import type { ModpackRemoteRequest } from '../utils/tauri.ts'
 import GameVersionView from './GameVersionView.vue'
 import ModView from './ModView.vue'
 import ModpackView from './ModpackView.vue'
@@ -26,7 +27,7 @@ const mapSvg = cleanSvg(mapRaw)
 
 const emit = defineEmits<{
   (event: 'download-request', version: string): void
-  (event: 'install-modpack', path: string): void
+  (event: 'install-modpack', payload: string | ModpackRemoteRequest): void
 }>()
 
 const activeSection = ref<'game' | 'mod' | 'modpack' | 'resourcePack' | 'shaderPack' | 'map'>('game')

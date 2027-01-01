@@ -1,23 +1,43 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { inspectModpack, getLocalVersions, type ModpackInfo } from '../utils/tauri'
+import { inspectModpack, getLocalVersions, type ModpackInfo, type ModpackRemoteRequest } from '../utils/tauri'
 
 const { t } = useI18n()
 
 const props = defineProps<{
   visible: boolean
+  /** 本地 .mrpack 路径（拖拽进来 / 「安装已有整合包」） */
   packPath: string
+  /** 商店里直接安装：只有远程信息，文件等任务里再下 */
+  remote?: ModpackRemoteRequest | null
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'install-request', payload: { path: string; name: string; mcVersion: string; customVersionName: string }): void
+  (e: 'install-request', payload: { path: string; name: string; mcVersion: string; customVersionName: string; remote?: ModpackRemoteRequest | null }): void
 }>()
 
 const step = ref<'inspecting' | 'info' | 'error'>('inspecting')
 const info = ref<ModpackInfo | null>(null)
 const error = ref('')
+
+/** 商店来源没有本地文件可读，直接用列表里已有的信息拼一份展示数据 */
+const remoteView = computed(() => {
+  const r = props.remote
+  if (!r) return null
+  return {
+    format: r.source,
+    name: r.name,
+    mcVersion: r.mcVersion,
+    loader: r.loader,
+    loaderVersion: '',
+    fileCount: null as number | null,
+  }
+})
+
+/** 模板统一读 view：本地模式来自 inspectModpack，商店模式来自列表 */
+const view = computed(() => (remoteView.value ? remoteView.value : info.value))
 
 // ===== 版本名 =====
 const localVersions = ref<string[]>([])
@@ -27,7 +47,7 @@ const customName = ref('')
 // 整合包会安装到独立的版本目录（默认用整合包名），不再占用 MC 版本号目录，
 // 因此这里只提示「同名已存在」，不做拦截：后端遇到同名会追加序号或复用同一个整合包目录。
 const hasCollision = computed(() =>
-  !!info.value && localVersions.value.includes(info.value.name)
+  !!view.value && localVersions.value.includes(view.value.name)
 )
 
 async function loadLocalVersions() {
@@ -56,7 +76,14 @@ watch(() => props.visible, (v) => {
     step.value = 'inspecting'
     error.value = ''
     customName.value = ''
-    inspect()
+    if (props.remote) {
+      // 商店来源：信息从列表里拿，不用等文件下载完再解析
+      info.value = null
+      loadLocalVersions()
+      step.value = 'info'
+    } else {
+      inspect()
+    }
   }
 })
 
@@ -72,12 +99,13 @@ async function inspect() {
 }
 
 function requestInstall() {
-  if (!info.value) return
+  if (!view.value) return
   emit('install-request', {
     path: props.packPath,
-    name: info.value.name,
-    mcVersion: info.value.mcVersion,
+    name: view.value.name,
+    mcVersion: view.value.mcVersion,
     customVersionName: customName.value.trim(),
+    remote: props.remote || null,
   })
   emit('close')
 }
@@ -111,10 +139,10 @@ function finish() {
             <button class="action-btn" @click="finish">{{ t('modpack.close') }}</button>
           </div>
 
-          <div v-else-if="step === 'info' && info" class="pack-info">
+          <div v-else-if="step === 'info' && view" class="pack-info">
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowType') }}</span>
-              <span class="format-badge" :class="info.format">{{ FORMAT_LABELS[info.format] }}</span>
+              <span class="format-badge" :class="view.format">{{ FORMAT_LABELS[view.format] }}</span>
             </div>
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowName') }}</span>
@@ -122,26 +150,26 @@ function finish() {
                 v-model="customName"
                 type="text"
                 class="collision-input"
-                :placeholder="info.name"
+                :placeholder="view.name"
                 :title="t('modpack.collisionPlaceholder')"
               />
             </div>
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowMc') }}</span>
-              <span class="info-value">{{ info.mcVersion || t('modpack.undeclared') }}</span>
+              <span class="info-value">{{ view.mcVersion || t('modpack.undeclared') }}</span>
             </div>
             <div class="info-row">
               <span class="info-label">{{ t('modpack.rowLoader') }}</span>
-              <span class="info-value">{{ info.loader ? (LOADER_LABELS[info.loader] || info.loader) : t('modpack.loaderVanilla') }}{{ info.loaderVersion ? ' ' + info.loaderVersion : '' }}</span>
+              <span class="info-value">{{ view.loader ? (LOADER_LABELS[view.loader] || view.loader) : t('modpack.loaderVanilla') }}{{ view.loaderVersion ? ' ' + view.loaderVersion : '' }}</span>
             </div>
-            <div class="info-row">
+            <div v-if="view.fileCount !== null" class="info-row">
               <span class="info-label">{{ t('modpack.rowMods') }}</span>
-              <span class="info-value">{{ info.fileCount }}</span>
+              <span class="info-value">{{ view.fileCount }}</span>
             </div>
 
             <!-- 同名提示：不拦截安装，后端会自动加序号或复用同一个整合包目录 -->
             <div v-if="hasCollision" class="collision-box">
-              <div class="collision-warning">{{ t('modpack.collisionWarning', { v: info.name }) }}</div>
+              <div class="collision-warning">{{ t('modpack.collisionWarning', { v: view.name }) }}</div>
             </div>
 
             <div class="info-hint">{{ t('modpack.hint') }}</div>

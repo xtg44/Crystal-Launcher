@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { downloadGame, installModpack, listenDownloadProgress, type DownloadProgressPayload } from '../utils/tauri'
+import { downloadGame, installModpack, downloadModpackFile, listenDownloadProgress, listenDownloadFileProgress, type DownloadProgressPayload, type ModpackRemoteRequest } from '../utils/tauri'
 import { downloadActivity } from '../utils/downloadActivity'
 
 const { t } = useI18n()
@@ -15,6 +15,8 @@ interface DownloadTask {
   installFabricApi: boolean
   kind: 'game' | 'modpack' | 'mod' | 'launch'
   packPath?: string
+  /** 商店来源：任务内先下载 .mrpack 再安装，路径是下载完才有的 */
+  remote?: ModpackRemoteRequest | null
   customVersionName?: string
   progress: number
   speed: string
@@ -190,6 +192,7 @@ function addModpackTask(config: {
   displayName: string
   version: string
   customVersionName?: string
+  remote?: ModpackRemoteRequest | null
 }) {
   const isDuplicate = tasks.value.some(t =>
     t.displayName === config.displayName &&
@@ -208,6 +211,7 @@ function addModpackTask(config: {
     installFabricApi: false,
     kind: 'modpack',
     packPath: config.path,
+    remote: config.remote || null,
     customVersionName: config.customVersionName,
     progress: 0,
     speed: '0 MB/s',
@@ -278,6 +282,23 @@ function failLaunchTask(error?: string) {
   }
 }
 
+/** 为任务下载 .mrpack，并把下载进度折算到任务的前 30% */
+async function fetchModpackFileForTask(task: DownloadTask): Promise<string> {
+  const remote = task.remote!
+  const unlisten = await listenDownloadFileProgress((payload: any) => {
+    const pct = Number(payload?.progress)
+    if (!Number.isFinite(pct)) return
+    if (payload?.stage) task.stage = payload.stage
+    // 只升不降，且不超过 30（剩下 70 留给安装阶段）
+    task.progress = Math.min(30, Math.max(task.progress, Math.round(pct * 0.3)))
+  })
+  try {
+    return await downloadModpackFile(remote.projectId, remote.source, remote.versionId, remote.fileName)
+  } finally {
+    unlisten()
+  }
+}
+
 async function startDownload(task: DownloadTask) {
   if (activeDownloads.value.has(task.id)) return
   activeDownloads.value.add(task.id)
@@ -307,7 +328,9 @@ async function startDownload(task: DownloadTask) {
     console.log('开始下载:', task)
     // 组件级全局监听器已统一处理 download-progress（见 onMounted），这里只发起下载
     if (task.kind === 'modpack') {
-      await installModpack(task.packPath || '', task.customVersionName || '')
+      // 商店来源：先把 .mrpack 下下来（占前 30% 进度），再接着安装 —— 全程一个任务
+      const path = task.remote ? await fetchModpackFileForTask(task) : (task.packPath || '')
+      await installModpack(path, task.customVersionName || '')
     } else {
       await downloadGame({
         version: task.version,
@@ -376,9 +399,14 @@ function updateTaskProgress(taskId: string, payload: DownloadProgressPayload) {
   // 整合包安装 = 游戏本体 + 整合包文件两段：游戏本体阶段（无 phase）只占前 85%，
   // 整合包文件阶段（phase=pack）直接使用后端值。否则进度会先冲到 100% 再退回 90%，
   // 也就是用户看到的「进度条往回走」。
-  const mappedProgress = task.kind === 'modpack' && payload.phase !== 'pack'
+  const baseProgress = task.kind === 'modpack' && payload.phase !== 'pack'
     ? Math.min(85, Math.round(progress * 0.85))
     : progress
+
+  // 商店来源的整合包：前 30% 是下载 .mrpack，安装阶段整体压到 30-100，一条进度走到底
+  const mappedProgress = task.kind === 'modpack' && task.remote
+    ? Math.min(100, Math.round(30 + baseProgress * 0.7))
+    : baseProgress
 
   // 后端在下载大文件（客户端 jar）时携带真实字节数
   if (typeof payload.total === 'number' && payload.total > 0) {

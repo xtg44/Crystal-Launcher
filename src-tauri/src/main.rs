@@ -6905,7 +6905,9 @@ async fn install_modpack(
 
     // 4. 版本目录名在安装前就已确定（整合包名或自定义名），这里不再事后改名，
     // 避免与原版同版本号目录冲突、或在改名失败时留下半成品目录。
-    let _ = window.emit("download-progress", json!({ "stage": "整合包安装完成", "progress": 100, "phase": "pack" }));
+    // 这里只报到 99：100% / 「已完成」由前端在命令真正返回后设置，
+    // 否则界面会先显示「安装完成」，任务却还在进行中。
+    let _ = window.emit("download-progress", json!({ "stage": "整理版本文件", "progress": 99, "phase": "pack" }));
     dl_log(&format!("整合包 {} 安装完成（版本名 {}）", info.name, target_name));
     Ok(target_name)
 }

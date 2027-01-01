@@ -406,6 +406,21 @@ export interface ModVersion {
   fileName: string
 }
 
+/**
+ * 商店里直接安装整合包所需的远程信息。
+ * 传这个而不是本地路径，是为了让「下载 .mrpack」和「安装」跑在同一个任务里，
+ * 不再出现「一个几秒就结束的空任务 + 一个安装任务」。
+ */
+export interface ModpackRemoteRequest {
+  projectId: string
+  source: 'modrinth' | 'curseforge'
+  versionId: string
+  fileName: string
+  name: string
+  mcVersion: string
+  loader: string
+}
+
 export async function getModDetail(projectId: string, source: string): Promise<ModDetail> {
   return await invoke('get_mod_detail', { projectId, source })
 }

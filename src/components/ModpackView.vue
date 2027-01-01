@@ -5,18 +5,17 @@ import {
   getVersions,
   getModVersions,
   searchModpacks,
-  downloadModpackFile,
   type ModSearchItem,
   type ModVersion,
+  type ModpackRemoteRequest,
 } from '../utils/tauri.ts'
 import { resolveModQuery } from '../utils/modNames.ts'
 import AppSelect from './AppSelect.vue'
-import { startDownloadActivity, finishDownloadActivity, failDownloadActivity } from '../utils/downloadActivity'
 
 const { t } = useI18n()
 
 const emit = defineEmits<{
-  (event: 'install-modpack', path: string): void
+  (event: 'install-modpack', payload: string | ModpackRemoteRequest): void
 }>()
 
 // ============ 筛选 ============
@@ -147,29 +146,23 @@ function closeVersions() {
   showVersions.value = false
 }
 
-async function installVersion(v: ModVersion) {
+function installVersion(v: ModVersion) {
   if (!versionTarget.value || installingId.value) return
   installingId.value = v.id
   versionError.value = ''
   showVersions.value = false
-  startDownloadActivity(versionTarget.value.name || t('modpackView.downloading'))
-  try {
-    const path = await downloadModpackFile(
-      versionTarget.value.id,
-      versionTarget.value.source,
-      v.id,
-      v.fileName,
-    )
-    finishDownloadActivity()
-    emit('install-modpack', path)
-  } catch (err) {
-    failDownloadActivity()
-    const msg = err instanceof Error ? err.message : String(err)
-    versionError.value = t('modpackView.downloadFailed', { msg })
-    showVersions.value = true
-  } finally {
-    installingId.value = ''
-  }
+  // 不再先单独下载 .mrpack：把远程信息交给安装任务，
+  // 由它「先下载、紧接着安装」，全程一条进度。
+  emit('install-modpack', {
+    projectId: versionTarget.value.id,
+    source: versionTarget.value.source,
+    versionId: v.id,
+    fileName: v.fileName,
+    name: versionTarget.value.name || t('modpackView.downloading'),
+    mcVersion: v.gameVersions?.[0] || '',
+    loader: v.loaders?.[0] || '',
+  })
+  installingId.value = ''
 }
 
 // ============ 工具 ============

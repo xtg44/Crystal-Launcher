@@ -23,7 +23,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
 import { listenTouchBarAction, setTouchBarProgress, pluginList, getConfig, saveConfig, listenModInstallProgress } from './utils/tauri.ts'
-import type { PluginInfo } from './utils/tauri.ts'
+import type { PluginInfo, ModpackRemoteRequest } from './utils/tauri.ts'
 import { cleanSvg } from './utils/svg.ts'
 import { downloadActivity, updateDownloadActivity } from './utils/downloadActivity.ts'
 import homeIcon from './assets/icons/home.svg?raw'
@@ -167,11 +167,19 @@ let lastTouchBarProgress = -1
 // ===== 整合包拖拽安装 =====
 const showModpackModal = ref(false)
 const modpackPath = ref('')
+/** 商店里点「安装」时只带远程信息，真正的 .mrpack 下载交给安装任务一并做 */
+const modpackRemote = ref<ModpackRemoteRequest | null>(null)
 
-/** 从下载页「安装已有整合包」打开安装弹窗（与拖拽入口共用同一套状态） */
-function openModpackInstaller(path: string) {
-  if (!path) return
-  modpackPath.value = path
+/** 下载页「安装整合包」入口：商店来的带远程信息，本地文件带路径（与拖拽共用同一套状态） */
+function openModpackInstaller(payload: string | ModpackRemoteRequest) {
+  if (!payload) return
+  if (typeof payload === 'string') {
+    modpackRemote.value = null
+    modpackPath.value = payload
+  } else {
+    modpackPath.value = ''
+    modpackRemote.value = payload
+  }
   showModpackModal.value = true
 }
 
@@ -184,6 +192,7 @@ async function setupDragDrop() {
         if (!file) return
         const lower = file.toLowerCase()
         if (lower.endsWith('.mrpack') || lower.endsWith('.zip')) {
+          modpackRemote.value = null
           modpackPath.value = file
           showModpackModal.value = true
         }
@@ -194,7 +203,7 @@ async function setupDragDrop() {
   }
 }
 
-function handleModpackInstallRequest(payload: { path: string; name: string; mcVersion: string; customVersionName: string }) {
+function handleModpackInstallRequest(payload: { path: string; name: string; mcVersion: string; customVersionName: string; remote?: ModpackRemoteRequest | null }) {
   showDownloadDetail.value = true
   nextTick(() => {
     downloadDetailRef.value?.addModpackTask({
@@ -202,6 +211,7 @@ function handleModpackInstallRequest(payload: { path: string; name: string; mcVe
       displayName: payload.name,
       version: payload.mcVersion,
       customVersionName: payload.customVersionName,
+      remote: payload.remote || null,
     })
   })
 }
@@ -957,6 +967,7 @@ const bgScrim = computed(() => (isDarkTheme.value ? 'rgba(0, 0, 0, 0.55)' : 'tra
     <ModpackInstallModal
       :visible="showModpackModal"
       :pack-path="modpackPath"
+      :remote="modpackRemote"
       @close="showModpackModal = false"
       @install-request="handleModpackInstallRequest"
     />
