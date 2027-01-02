@@ -16,10 +16,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const tr = (key, vars) => (window.LumiaI18n ? window.LumiaI18n.t(key, vars) : key);
   const dlMain = document.getElementById('dlAuto');
   if (dlMain) {
-    const EXE = 'download/Crystal-Launcher-1.6.0-Windows.exe';
-    const ARM = 'download/Crystal-Launcher-1.6.0-MacOS-arm64.dmg';
-    const X64 = 'download/Crystal-Launcher-1.6.0-MacOS-x64.dmg';
-    const APPIMAGE = 'download/Crystal-Launcher-1.6.0-Linux-x64.AppImage';
+    const EXE = 'download/Crystal-Launcher-1.6.1-Windows.exe';
+    const ARM = 'download/Crystal-Launcher-1.6.1-MacOS-arm64.dmg';
+    const X64 = 'download/Crystal-Launcher-1.6.1-MacOS-x64.dmg';
+    const APPIMAGE = 'download/Crystal-Launcher-1.6.1-Linux-x64.AppImage';
     const other = document.getElementById('dlOther');
     const hero = document.getElementById('dlHero');
     const x64 = document.getElementById('dlMacX64');
