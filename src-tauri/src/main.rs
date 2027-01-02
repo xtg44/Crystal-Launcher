@@ -5,6 +5,7 @@ mod crystal;
 mod litematic;
 mod music;
 mod plugins;
+mod seedmap;
 #[cfg(target_os = "macos")]
 mod touchbar;
 
@@ -11930,6 +11931,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            seedmap::seed_map_generate,
+            seedmap::seed_map_volume,
+            seedmap::seed_map_versions,
             touchbar_set_progress,
             touchbar_update_active_items,
             get_versions,

@@ -948,3 +948,55 @@ export async function closeMainWindow(): Promise<void> {
   const window = getCurrentWindow()
   await window.close()
 }
+
+// ============ 实验室：种子地图 ============
+export interface SeedMapRequest {
+  seed: string
+  version: string
+  dimension?: number
+  centerX?: number
+  centerZ?: number
+  size?: number
+  step?: number
+}
+
+export interface SeedMapResult {
+  width: number
+  height: number
+  step: number
+  originX: number
+  originZ: number
+  seedValue: string
+  biomes: number[]
+  palette: number[][]
+  names: Record<string, string>
+  supports3d: boolean
+}
+
+export interface SeedVolume {
+  width: number
+  depth: number
+  layers: number
+  step: number
+  originX: number
+  originZ: number
+  yLevels: number[]
+  biomes: number[]
+  palette: number[][]
+  names: Record<string, string>
+}
+
+/** 生成某版本/种子在指定维度的群系平面图 */
+export async function seedMapGenerate(req: SeedMapRequest): Promise<SeedMapResult> {
+  return await invoke('seed_map_generate', { req })
+}
+
+/** 生成三维群系体素（1.18+） */
+export async function seedMapVolume(req: SeedMapRequest): Promise<SeedVolume> {
+  return await invoke('seed_map_volume', { req })
+}
+
+/** 后端支持的版本列表 */
+export async function seedMapVersions(): Promise<string[]> {
+  return await invoke('seed_map_versions')
+}

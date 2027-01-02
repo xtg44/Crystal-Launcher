@@ -3,13 +3,16 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LitematicaView from './LitematicaView.vue'
 import SkinEditor from './SkinEditor.vue'
+import SeedMapView from './SeedMapView.vue'
 
-const props = defineProps<{ tab?: 'skin' | 'litematica' | null }>()
+const props = defineProps<{ tab?: 'skin' | 'litematica' | 'seed' | null }>()
 const { t } = useI18n()
 
-const title = computed(() =>
-  props.tab === 'litematica' ? t('app.navLabLitematica') : t('app.navLabSkin'),
-)
+const title = computed(() => {
+  if (props.tab === 'litematica') return t('app.navLabLitematica')
+  if (props.tab === 'seed') return t('app.navLabSeed')
+  return t('app.navLabSkin')
+})
 </script>
 
 <template>
@@ -18,7 +21,8 @@ const title = computed(() =>
       <h1 class="lab-title">{{ title }}</h1>
     </header>
     <div class="lab-body lab-body-fill">
-      <SkinEditor v-if="props.tab !== 'litematica'" />
+      <SeedMapView v-if="props.tab === 'seed'" />
+      <SkinEditor v-else-if="props.tab !== 'litematica'" />
       <LitematicaView v-else />
     </div>
   </div>

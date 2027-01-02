@@ -53,6 +53,8 @@ crystal-core = { path = "crates/crystal-core" }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# 编译 vendored 的 cubiomes（种子地图的群系生成）
+cc = "1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

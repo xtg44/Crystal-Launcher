@@ -526,13 +526,14 @@ const activeIndex = computed(() => {
   })
 })
 
-/** 当前「实验室」激活的子页 id（地图 / litematica），用于二级菜单高亮 */
-const currentLabTab = ref<'skin' | 'litematica' | null>(null)
+/** 当前「实验室」激活的子页 id（皮肤 / 结构 / 种子地图），用于二级菜单高亮 */
+const currentLabTab = ref<'skin' | 'litematica' | 'seed' | null>(null)
 
 /** 实验室二级菜单项（带 id 供高亮判断） */
 const labChildren = computed(() => [
   { id: 'skin' as const, label: t('app.navLabSkin'), icon: navIcons['skin'] },
   { id: 'litematica' as const, label: t('app.navLabLitematica'), icon: navIcons['litematica'] },
+  { id: 'seed' as const, label: t('app.navLabSeed'), icon: navIcons['map'] },
 ])
 
 /** 二级侧边栏当前项索引（用于指示器定位） */
@@ -550,7 +551,7 @@ const handleNavClick = (item: NavItem) => {
     return
   }
   let targetView = item.view
-  let targetTab: 'skin' | 'litematica' | null = null
+  let targetTab: 'skin' | 'litematica' | 'seed' | null = null
   // 实验室子项：按 label 匹配，命中则留在二级栏内
   const labChild = labChildren.value.find(c => c.label === item.label)
   if (labChild) {
