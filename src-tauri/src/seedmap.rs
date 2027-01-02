@@ -32,12 +32,8 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
     "1.12.2", "1.8.9", "1.7.10", "1.6.4",
 ];
 
-/// 1.18 起群系是三维的，纵向范围 -64..320
-const Y_MIN_3D: i32 = -64;
-const Y_MAX_3D: i32 = 320;
-
-/// 1.18 起才有三维群系噪声
-fn supports_3d(version: &str) -> bool {
+/// 1.18 起群系是三维的，采样时需要指定高度；更早版本忽略 y
+fn has_3d_biomes(version: &str) -> bool {
     let mut it = version.split('.');
     let major: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let minor: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -173,9 +169,12 @@ pub struct SeedMapRequest {
     pub center_x: i32,
     #[serde(default)]
     pub center_z: i32,
-    /// 每边的采样点数
+    /// 每边的采样点数（横向）
     #[serde(default = "default_size")]
-    pub size: i32,
+    pub size_x: i32,
+    /// 纵向采样点数，缺省跟随 size_x（二维图按视口长宽比采样，避免只铺中间一块）
+    #[serde(default = "default_size")]
+    pub size_z: i32,
     /// 每个采样点代表的方块数（4/16/64）
     #[serde(default = "default_step")]
     pub step: i32,
@@ -203,24 +202,6 @@ pub struct SeedMapResult {
     pub biomes: Vec<i32>,
     pub palette: Vec<[u8; 3]>,
     pub names: HashMap<i32, String>,
-    /// 三维群系是否有效（1.18+）
-    pub supports_3d: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeedVolume {
-    pub width: i32,
-    pub depth: i32,
-    pub layers: i32,
-    pub step: i32,
-    pub origin_x: i32,
-    pub origin_z: i32,
-    pub y_levels: Vec<i32>,
-    /// 索引：layer * width * depth + z * width + x
-    pub biomes: Vec<i32>,
-    pub palette: Vec<[u8; 3]>,
-    pub names: HashMap<i32, String>,
 }
 
 pub fn generate_map(req: &SeedMapRequest) -> Result<SeedMapResult, String> {
@@ -229,88 +210,43 @@ pub fn generate_map(req: &SeedMapRequest) -> Result<SeedMapResult, String> {
         1 | 4 | 16 | 64 | 256 => req.step,
         _ => 4,
     };
-    let size = req.size.clamp(16, 512);
+    let size_x = req.size_x.clamp(16, 1024);
+    let size_z = req.size_z.clamp(16, 1024);
     let seed = parse_seed(&req.seed);
 
     let gen = SeedGen::new(&req.version, req.dimension, seed)?;
 
     // 采样区域以中心点为准，对齐到采样网格
-    let half = size * step / 2;
-    let origin_x = ((req.center_x - half) / step) * step;
-    let origin_z = ((req.center_z - half) / step) * step;
+    let half_x = size_x * step / 2;
+    let half_z = size_z * step / 2;
+    let origin_x = ((req.center_x - half_x) / step) * step;
+    let origin_z = ((req.center_z - half_z) / step) * step;
 
     let scale = step;
     let x0 = origin_x / scale;
     let z0 = origin_z / scale;
 
     // 1.18+ 需要指定取样高度（取海平面附近），更早的版本会忽略 y
-    let y = if supports_3d(&req.version) { 63 / 4 } else { 63 };
+    let y = if has_3d_biomes(&req.version) { 63 / 4 } else { 63 };
 
-    let biomes = gen.fill(scale, x0, z0, size, size, y, 1)?;
+    let biomes = gen.fill(scale, x0, z0, size_x, size_z, y, 1)?;
 
     Ok(SeedMapResult {
-        width: size,
-        height: size,
+        width: size_x,
+        height: size_z,
         step,
         origin_x,
         origin_z,
         seed_value: seed.to_string(),
         palette: palette(),
         names: names_for(mc, &biomes),
-        supports_3d: supports_3d(&req.version),
         biomes,
     })
 }
-
-pub fn generate_volume(req: &SeedMapRequest) -> Result<SeedVolume, String> {
-    if !supports_3d(&req.version) {
-        return Err("三维群系地图需要 1.18 及以上版本".to_string());
-    }
-    let mc = version_to_mc(&req.version).ok_or_else(|| format!("不支持的版本：{}", req.version))?;
-    let step = 4;
-    let size = req.size.clamp(16, 128);
-    let seed = parse_seed(&req.seed);
-    let gen = SeedGen::new(&req.version, req.dimension, seed)?;
-
-    let half = size * step / 2;
-    let origin_x = ((req.center_x - half) / step) * step;
-    let origin_z = ((req.center_z - half) / step) * step;
-
-    // 纵向每 16 格取一层，够看出洞穴/山地这些三维差异，又不至于太慢
-    let y_levels: Vec<i32> = (Y_MIN_3D..=Y_MAX_3D).step_by(16).collect();
-    let mut biomes = Vec::with_capacity((size * size * y_levels.len() as i32) as usize);
-    for &by in &y_levels {
-        let y4 = by.div_euclid(4);
-        let layer = gen.fill(step, origin_x / step, origin_z / step, size, size, y4, 1)?;
-        biomes.extend_from_slice(&layer);
-    }
-
-    Ok(SeedVolume {
-        width: size,
-        depth: size,
-        layers: y_levels.len() as i32,
-        step,
-        origin_x,
-        origin_z,
-        y_levels,
-        palette: palette(),
-        names: names_for(mc, &biomes),
-        biomes,
-    })
-}
-
-// cubiomes 的 MCVersion 序号（与 biomes.h 的枚举保持同步）
 
 #[tauri::command]
 pub async fn seed_map_generate(req: SeedMapRequest) -> Result<SeedMapResult, String> {
     tokio::task::spawn_blocking(move || generate_map(&req))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn seed_map_volume(req: SeedMapRequest) -> Result<SeedVolume, String> {
-    tokio::task::spawn_blocking(move || generate_volume(&req))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -331,7 +267,8 @@ mod tests {
             dimension: 0,
             center_x: 0,
             center_z: 0,
-            size: 64,
+            size_x: 64,
+            size_z: 64,
             step: 4,
         }
     }
@@ -347,7 +284,6 @@ mod tests {
     fn modern_version_produces_biome_grid() {
         let r = generate_map(&req("1.21")).unwrap();
         assert_eq!(r.biomes.len(), 64 * 64);
-        assert!(r.supports_3d);
         assert!(r.names.len() > 1, "应出现多种群系");
     }
 
@@ -355,21 +291,15 @@ mod tests {
     fn legacy_version_produces_biome_grid() {
         let r = generate_map(&req("1.12.2")).unwrap();
         assert_eq!(r.biomes.len(), 64 * 64);
-        assert!(!r.supports_3d);
     }
 
     #[test]
-    fn volume_rejects_old_versions() {
-        assert!(generate_volume(&req("1.12.2")).is_err());
-    }
-
-    #[test]
-    fn volume_has_expected_shape() {
-        let v = generate_volume(&req("1.20")).unwrap();
-        assert_eq!(v.layers, v.y_levels.len() as i32);
-        assert_eq!(
-            v.biomes.len(),
-            (v.width * v.depth * v.layers) as usize
-        );
+    fn non_square_request_is_honoured() {
+        let mut r = req("1.21");
+        r.size_x = 128;
+        r.size_z = 64;
+        let m = generate_map(&r).unwrap();
+        assert_eq!((m.width, m.height), (128, 64));
+        assert_eq!(m.biomes.len(), 128 * 64);
     }
 }

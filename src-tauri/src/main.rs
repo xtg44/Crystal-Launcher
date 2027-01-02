@@ -11932,7 +11932,6 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             seedmap::seed_map_generate,
-            seedmap::seed_map_volume,
             seedmap::seed_map_versions,
             touchbar_set_progress,
             touchbar_update_active_items,

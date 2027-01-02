@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { seedMapGenerate, seedMapVersions } from '../utils/tauri.ts'
 import type { SeedMapResult } from '../utils/tauri.ts'
-import SeedMap3D from './SeedMap3D.vue'
 
 const { t } = useI18n()
 
@@ -17,9 +16,6 @@ const step = ref(4)
 const loading = ref(false)
 const error = ref('')
 const result = ref<SeedMapResult | null>(null)
-const mode = ref<'2d' | '3d'>('2d')
-/** 上一次成功生成时用的参数，三维视图只跟这份走，避免边输入边重新采样 */
-const applied = ref({ seed: '', version: '1.21', dimension: 0 })
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const wrapRef = ref<HTMLDivElement | null>(null)
@@ -32,8 +28,6 @@ let offscreen: HTMLCanvasElement | null = null
 let resizeObserver: ResizeObserver | null = null
 let dragging = false
 let dragStart = { x: 0, y: 0, panX: 0, panY: 0 }
-
-const canUse3D = computed(() => !!result.value?.supports3d)
 
 onMounted(async () => {
   try {
@@ -58,31 +52,29 @@ onBeforeUnmount(() => {
   resizeObserver = null
 })
 
-watch(mode, (next) => {
-  if (next === '2d') nextTick(() => draw())
-})
-
 async function generate() {
   if (loading.value) return
   loading.value = true
   error.value = ''
   hover.value = null
   try {
+    // 按画布长宽比取样，让整张图正好铺满视口，而不是中间一小块
+    const cw = wrapRef.value?.clientWidth || 1
+    const ch = wrapRef.value?.clientHeight || 1
+    const longSide = Math.round(1536 / step.value)
+    const sizeX = Math.max(16, Math.min(1024, cw >= ch ? longSide : Math.round((longSide * cw) / ch)))
+    const sizeZ = Math.max(16, Math.min(1024, ch > cw ? longSide : Math.round((longSide * ch) / cw)))
     const r = await seedMapGenerate({
       seed: seedInput.value,
       version: version.value,
       dimension: dimension.value,
       centerX: 0,
       centerZ: 0,
-      size: 256,
+      sizeX,
+      sizeZ,
       step: step.value,
     })
     result.value = r
-    applied.value = {
-      seed: seedInput.value,
-      version: version.value,
-      dimension: dimension.value,
-    }
     buildOffscreen(r)
     await nextTick()
     fitToView()
@@ -270,55 +262,34 @@ function onPointerLeave() {
       <button class="primary" :disabled="loading" @click="generate">
         {{ loading ? t('app.seedMap.generating') : t('app.seedMap.generate') }}
       </button>
-
-      <div class="mode-switch">
-        <button :class="{ active: mode === '2d' }" @click="mode = '2d'">
-          {{ t('app.seedMap.view2d') }}
-        </button>
-        <button
-          :class="{ active: mode === '3d' }"
-          :disabled="!canUse3D"
-          :title="canUse3D ? '' : t('app.seedMap.need118')"
-          @click="mode = '3d'"
-        >
-          {{ t('app.seedMap.view3d') }}
-        </button>
-      </div>
     </div>
 
     <p v-if="error" class="seed-error">{{ error }}</p>
+    <p class="seed-note">{{ t('app.seedMap.javaOnly') }}</p>
 
     <div ref="wrapRef" class="seed-stage">
-      <template v-if="mode === '2d'">
-        <canvas
-          ref="canvasRef"
-          class="seed-canvas"
-          @wheel="onWheel"
-          @pointerdown="onPointerDown"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-          @pointerleave="onPointerLeave"
-        />
-        <div
-          v-if="hover"
-          class="seed-tooltip"
-          :style="{ left: hover.left + 'px', top: hover.top + 'px' }"
-        >
-          <strong>{{ hover.name }}</strong>
-          <span>X {{ hover.bx }} / Z {{ hover.bz }}</span>
-        </div>
-        <div v-if="result" class="seed-hint">
-          {{ result.width }}×{{ result.height }} · 1px = {{ result.step }} {{ t('app.seedMap.block') }} ·
-          {{ t('app.seedMap.seedValue') }} {{ result.seedValue }}
-        </div>
-      </template>
-      <SeedMap3D
-        v-else
-        :seed="applied.seed"
-        :version="applied.version"
-        :dimension="applied.dimension"
+      <canvas
+        ref="canvasRef"
+        class="seed-canvas"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @pointerleave="onPointerLeave"
       />
+      <div
+        v-if="hover"
+        class="seed-tooltip"
+        :style="{ left: hover.left + 'px', top: hover.top + 'px' }"
+      >
+        <strong>{{ hover.name }}</strong>
+        <span>X {{ hover.bx }} / Z {{ hover.bz }}</span>
+      </div>
+      <div v-if="result" class="seed-hint">
+        {{ result.width }}×{{ result.height }} · 1px = {{ result.step }} {{ t('app.seedMap.block') }} ·
+        {{ t('app.seedMap.seedValue') }} {{ result.seedValue }}
+      </div>
     </div>
   </div>
 </template>
@@ -389,38 +360,17 @@ function onPointerLeave() {
   cursor: default;
 }
 
-.mode-switch {
-  margin-left: auto;
-  display: flex;
-  border: 1px solid var(--border-color, #2d2d44);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.mode-switch button {
-  height: 30px;
-  padding: 0 14px;
-  border: none;
-  background: transparent;
-  color: var(--label-color, #8b8b93);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.mode-switch button.active {
-  background: var(--accent-color, #7c9bb5);
-  color: #fff;
-}
-
-.mode-switch button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
 .seed-error {
   margin: 0;
   font-size: 12px;
   color: #e0736a;
+}
+
+.seed-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--label-color, #8b8b93);
+  opacity: 0.75;
 }
 
 .seed-stage {
