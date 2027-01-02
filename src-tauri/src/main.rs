@@ -1156,10 +1156,10 @@ async fn download_game(
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .default_headers(default_headers)
-        .connect_timeout(std::time::Duration::from_secs(10))
-        // 总超时放宽到 15 分钟：既不会像原来的 30 秒那样把大文件/加载器依赖截断，
-        // 也不至于元数据源挂起时永远不返回。传输过程另有 45s 无数据超时。
-        .timeout(std::time::Duration::from_secs(900))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        // 总超时放宽到 30 分钟：既不会像原来的 30 秒那样把大文件/加载器依赖截断，
+        // 也不至于元数据源挂起时永远不返回。传输过程另有 120s 无数据超时。
+        .timeout(std::time::Duration::from_secs(1800))
         .pool_max_idle_per_host(48)
         .pool_idle_timeout(std::time::Duration::from_secs(30))
         .tcp_nodelay(true)
@@ -2004,14 +2004,14 @@ async fn download_segmented(
                 let request = client
                     .get(&url)
                     .header(reqwest::header::RANGE, format!("bytes={}-{}", from, end));
-                let resp = match tokio::time::timeout(Duration::from_secs(25), request.send()).await {
+                let resp = match tokio::time::timeout(Duration::from_secs(60), request.send()).await {
                     Ok(Ok(r)) => r,
                     Ok(Err(e)) => {
                         eprintln!("分段 {} 请求失败: {}", idx, e);
                         continue;
                     }
                     Err(_) => {
-                        eprintln!("分段 {} 请求超时 (25s)", idx);
+                        eprintln!("分段 {} 请求超时 (60s)", idx);
                         continue;
                     }
                 };
@@ -2035,7 +2035,7 @@ async fn download_segmented(
                         cancelled.store(true, Ordering::SeqCst);
                         return Err(());
                     }
-                    match tokio::time::timeout(Duration::from_secs(45), stream.next()).await {
+                    match tokio::time::timeout(Duration::from_secs(120), stream.next()).await {
                         Ok(Some(Ok(chunk))) => {
                             if let Err(e) = file.write_all(&chunk) {
                                 eprintln!("写入分段 {} 失败: {}", idx, e);
@@ -2067,7 +2067,7 @@ async fn download_segmented(
                         }
                         Ok(None) => break,
                         Err(_) => {
-                            eprintln!("分段 {} 45 秒无数据", idx);
+                            eprintln!("分段 {} 120 秒无数据", idx);
                             stream_ok = false;
                             break;
                         }
@@ -2221,9 +2221,9 @@ async fn download_with_mirrors(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    let max_retries = 3;
-    // 单次下载 45 秒无数据即超时，避免卡死在慢速源
-    let chunk_timeout = Duration::from_secs(45);
+    let max_retries = 4;
+    // 单次下载 120 秒无数据才超时：弱网/限速节点上原先的 45 秒会把还能慢慢下的库直接判死
+    let chunk_timeout = Duration::from_secs(120);
 
     // ========== 策略：官方优先，镜像兜底（PCL2 默认行为） ==========
     // 实测：当前网络下官方源最稳定（大文件完整），bmclapi 大文件截断/超时严重。
@@ -2326,15 +2326,15 @@ async fn download_with_mirrors(
             if resume_from > 0 {
                 request = request.header(reqwest::header::RANGE, format!("bytes={}-", resume_from));
             }
-            // send 加 25 秒超时，防止源不响应时无限挂起；大文件传输本身不设总超时
-            let response = match tokio::time::timeout(Duration::from_secs(25), request.send()).await {
+            // send 加 60 秒超时，防止源不响应时无限挂起；大文件传输本身不设总超时
+            let response = match tokio::time::timeout(Duration::from_secs(60), request.send()).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(e)) => {
                     eprintln!("{}源请求失败 ({}): {}", source_tag, source_url, e);
                     continue;
                 }
                 Err(_) => {
-                    eprintln!("{}源请求超时 (25s): {}", source_tag, source_url);
+                    eprintln!("{}源请求超时 (60s): {}", source_tag, source_url);
                     continue;
                 }
             };
@@ -4260,9 +4260,9 @@ async fn download_mod_file(
         };
         let _ = handle.emit("mod-install-progress", payload);
     }
-    let idle_timeout = Duration::from_secs(60);
-    // 默认 30 分钟总上限，避免某个源以极慢速度一直挂着
-    let total_timeout = timeout.unwrap_or(1800);
+    let idle_timeout = Duration::from_secs(120);
+    // 默认 60 分钟总上限，避免某个源以极慢速度一直挂着
+    let total_timeout = timeout.unwrap_or(3600);
     let deadline = Instant::now() + Duration::from_secs(total_timeout);
 
     loop {
